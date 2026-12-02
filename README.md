@@ -53,9 +53,11 @@ Specified, gated (typed refusals until their run lanes land):
 ## Status
 
 Development register **0.1.0** — the first release: the front desk
-(census + plans + gated run contracts). The full TUI, the Android and
-Linux native app builds, and the Phase 2 run lanes land as named
-follow-on tranches under the commission record. Version home:
+(census + plans + gated run contracts), the TUI (`netorare --tui`,
+headless-verified), and the Linux + Android (arm64-v8a) native builds,
+all gated on primo under the commission record
+(`~/workspace/netorare-20261202/RECORD.md` on the estate workstation).
+The Phase 2 run lanes land as named follow-on tranches. Version home:
 `CITATION.cff`.
 
 ## License
