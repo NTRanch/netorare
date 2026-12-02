@@ -22,6 +22,7 @@ use crate::census;
 /// One tool failure: a stable code, a message, and
 /// whether it is a params failure (protocol error) or a
 /// domain failure (`isError` content).
+#[derive(Debug)]
 pub struct Failure {
     pub code: &'static str,
     pub message: String,
