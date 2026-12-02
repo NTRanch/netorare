@@ -9,7 +9,8 @@
 //! `-32022` unsupported-version error, naming 2026-07-28
 //! as the one supported version.
 //!
-//! Usage: `netorare` (serve stdio) · `netorare --version`
+//! Usage: `netorare` (serve stdio) · `netorare --tui`
+//! (the terminal front desk) · `netorare --version`
 
 #![forbid(unsafe_code)]
 
@@ -88,6 +89,15 @@ fn main() -> ExitCode {
         Some("--version") => {
             println!("netorare {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
+        }
+        Some("--tui") => {
+            return match netorare::tui::run() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("netorare: tui ended: {e}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Some(other) => {
             eprintln!("netorare: unknown argument: {other}");

@@ -63,20 +63,20 @@ pub fn fleet_map() -> Value {
         "areas": [
             {
                 "area": "abliteration",
-                "estate_home": "primo local-model variants (pg-* Modelfiles) + rose serving",
-                "netorare_role": "plan, gate, and provenance-record abliteration runs against fleet models",
+                "estate_home": "Apostate (NTRanch/apostate) owns the surgery programme: direction extraction, weight surgery, preservation + two-directional refusal gates, artifact+manifest contract. Heretic is the upstream reference of record (intake only, never run). Twilight's A2 catalog is the registration point; rose serves",
+                "netorare_role": "orchestration only: register Apostate manifests, surface its gate numbers, enforce the two-directional refusal gate before any catalog registration. Netorare never reimplements the surgery",
                 "v0_state": "plan-live; run is a typed refusal (NR-GATED) until its run lane lands"
             },
             {
                 "area": "fine_tuning",
-                "estate_home": "primo training tooling (phlow training lineage)",
-                "netorare_role": "plan, gate, and provenance-record full fine-tune runs",
+                "estate_home": "phlow owns the measurement half: trainlab (split/reward/receipt discipline), autoresearch (hash-chained promotion ledger), calibration (dataset export). The trainer backend is the fleet's named open follow-up; no general fine-tuning run lane exists yet",
+                "netorare_role": "plan, gate, and provenance-record fine-tune runs, consuming trainlab receipts and calibration dataset exports rather than rebuilding them",
                 "v0_state": "plan-live; run is a typed refusal (NR-GATED) until its run lane lands"
             },
             {
                 "area": "lora",
-                "estate_home": "boudoir (template home) + primo training tooling",
-                "netorare_role": "census adapters on disk, plan training, record adapter provenance and lineage",
+                "estate_home": "training proven as one-off trials (PEFT LLM pilot; kohya sd-scripts image pilot; training infra lost 2026-11-01, rebuild named). rose serves adapters (ADAPTER mechanism); boudoir enrols LoRA recipes as templates. No adapter registry exists",
+                "netorare_role": "the adapter census the fleet lacks: census adapters on disk, plan training, record adapter provenance, lineage, and gate status",
                 "v0_state": "census-live; training is a typed refusal (NR-GATED) until its run lane lands"
             },
             {
@@ -87,8 +87,8 @@ pub fn fleet_map() -> Value {
             },
             {
                 "area": "tool_calls",
-                "estate_home": "phlow runtime + the fleet MCP servers",
-                "netorare_role": "align tool-call behaviour of modified models against the fleet's tool surfaces (a modified model that cannot call the fleet's tools correctly is not aligned)",
+                "estate_home": "phlow runtime + the fleet MCP servers; the L3-class tool-call battery lives in the phlow trials",
+                "netorare_role": "the post-modification probe nobody owns today: re-run the tool-call battery against a model after abliteration, fine-tuning, or LoRA, and record per-surface pass/fail before serving (a modified model that cannot call the fleet's tools correctly is not aligned)",
                 "v0_state": "plan-live"
             }
         ],

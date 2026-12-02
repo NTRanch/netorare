@@ -9,3 +9,4 @@ pub mod census;
 pub mod guard;
 pub mod server;
 pub mod tools;
+pub mod tui;
