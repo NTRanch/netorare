@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/hero-netorare-cordelia.png" alt="Netorare — Cordelia, netorare's guide" width="100%">
+</p>
+
 # netorare
 
 **Netorare — the NTRanch NSFW fleet's model-alignment MCP server:
@@ -14,7 +18,10 @@ modern protocol era only (2026-07-28), sessions opening with
 `server/discover`. Legacy contact is refused at the stdio front door
 with a typed error naming the one supported version.
 
-## The v0 surface — honest about its state
+<div align="center">
+
+<details>
+<summary><strong>The v0 surface — honest about its state</strong></summary>
 
 Live (read-only / plan class):
 
@@ -34,7 +41,10 @@ Specified, gated (typed refusals until their run lanes land):
   surface for a capability whose lane has not landed; the contract
   exists today, the execution lands under its own gate record.
 
-## The laws it runs under
+</details>
+
+<details>
+<summary><strong>The laws it runs under</strong></summary>
 
 - **GGUF intake gate.** Every model artefact is scanned with
   gguf-radar before first load. The five poisoned repos of 2026-11
@@ -50,7 +60,10 @@ Specified, gated (typed refusals until their run lanes land):
 - **NSFW-side only.** Netorare is an NTRanch server. Nothing here
   crosses to the SFW side.
 
-## Status
+</details>
+
+<details>
+<summary><strong>Status</strong></summary>
 
 Development register **0.1.0** — the first release: the front desk
 (census + plans + gated run contracts), the TUI (`netorare --tui`,
@@ -60,6 +73,13 @@ all gated on primo under the commission record
 The Phase 2 run lanes land as named follow-on tranches. Version home:
 `CITATION.cff`.
 
-## License
+</details>
+
+<details>
+<summary><strong>License</strong></summary>
 
 Apache-2.0 — see [LICENSE](LICENSE).
+
+</details>
+
+</div>
