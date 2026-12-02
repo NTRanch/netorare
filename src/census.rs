@@ -49,7 +49,10 @@ fn hard_excluded(path: &Path) -> bool {
 /// subdirectories, so a model folder layout is covered).
 pub fn census_dir(root: &Path) -> Result<Value, String> {
     if !root.is_dir() {
-        return Err(format!("census root is not a directory: {}", root.display()));
+        return Err(format!(
+            "census root is not a directory: {}",
+            root.display()
+        ));
     }
     let mut entries: Vec<Value> = Vec::new();
     let mut stack: Vec<(std::path::PathBuf, u32)> = vec![(root.to_path_buf(), 0)];

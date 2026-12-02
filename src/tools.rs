@@ -236,7 +236,13 @@ mod tests {
 
     #[test]
     fn plan_covers_every_area() {
-        for area in ["abliteration", "fine_tuning", "lora", "skills", "tool_calls"] {
+        for area in [
+            "abliteration",
+            "fine_tuning",
+            "lora",
+            "skills",
+            "tool_calls",
+        ] {
             let plan = dispatch("alignment_plan", &json!({"area": area, "target": "m"}))
                 .expect("plan must succeed");
             assert_eq!(plan["executes"], json!(false));

@@ -168,8 +168,7 @@ impl ServerHandler for NetorareServer {
     ) -> Result<CallToolResponse, ErrorData> {
         let name = request.name.to_string();
         let arguments = Value::Object(request.arguments.unwrap_or_default());
-        let outcome =
-            tokio::task::spawn_blocking(move || tools::dispatch(&name, &arguments)).await;
+        let outcome = tokio::task::spawn_blocking(move || tools::dispatch(&name, &arguments)).await;
         match outcome {
             Ok(Ok(payload)) => Ok(CallToolResult::success(vec![ContentBlock::text(
                 serde_json::to_string_pretty(&payload).unwrap_or_default(),
