@@ -1,0 +1,23 @@
+[package]
+name = "netorare"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Netorare — the NTRanch NSFW fleet's model-alignment MCP server: abliteration, fine-tuning, LoRA, skills, and tool-call alignment for the fleet's local models, behind named gates with per-artefact provenance. Twilight's NSFW sibling. Modern MCP era only (2026-07-28)."
+repository = "https://github.com/NTRanch/netorare"
+documentation = "https://github.com/NTRanch/netorare#readme"
+readme = "README.md"
+keywords = ["mcp", "model-alignment", "abliteration", "lora", "ntranch"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+# Fleet pin (D-113): one rmcp version across every estate server;
+# bumps are single fleet events. Modern era only — see src/guard.rs.
+rmcp = { version = "=3.8.0", default-features = false, features = ["server"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread", "sync"] }
+
+[lints.clippy]
+all = "warn"

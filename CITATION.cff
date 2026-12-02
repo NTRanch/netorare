@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use this work, please cite it as below."
+title: "netorare"
+abstract: "The NTRanch NSFW fleet's model-alignment MCP server: abliteration, fine-tuning, LoRA, skills, and tool-call alignment for the fleet's local models, behind named gates with per-artefact provenance."
+authors:
+  - name: "NTRanch"
+version: 0.1.0
+date-released: 2026-12-02
+repository-code: "https://github.com/NTRanch/netorare"
+license: Apache-2.0
