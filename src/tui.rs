@@ -35,20 +35,16 @@ fn census_summary() -> String {
     match crate::census::census_dir(&PathBuf::from(&root)) {
         Ok(report) => {
             let entries = report["entries"].as_array().map_or(0, Vec::len);
-            let unscanned = report["entries"]
-                .as_array()
-                .map_or(0, |list| {
-                    list.iter()
-                        .filter(|e| e["intake_state"] == "unscanned")
-                        .count()
-                });
-            let excluded = report["entries"]
-                .as_array()
-                .map_or(0, |list| {
-                    list.iter()
-                        .filter(|e| e["intake_state"] == "hard-excluded")
-                        .count()
-                });
+            let unscanned = report["entries"].as_array().map_or(0, |list| {
+                list.iter()
+                    .filter(|e| e["intake_state"] == "unscanned")
+                    .count()
+            });
+            let excluded = report["entries"].as_array().map_or(0, |list| {
+                list.iter()
+                    .filter(|e| e["intake_state"] == "hard-excluded")
+                    .count()
+            });
             format!(
                 "model census: {entries} artefacts under {root} ({unscanned} unscanned, {excluded} hard-excluded)"
             )
@@ -104,7 +100,11 @@ pub fn render_lines(selected: usize, census_line: &str, width: usize) -> Vec<Str
     if let Some(area) = areas.get(selected) {
         lines.push(format!("area: {}", area["area"].as_str().unwrap_or("")));
         lines.push("estate home:".to_string());
-        lines.extend(wrap(area["estate_home"].as_str().unwrap_or(""), "  ", width));
+        lines.extend(wrap(
+            area["estate_home"].as_str().unwrap_or(""),
+            "  ",
+            width,
+        ));
         lines.push("netorare role:".to_string());
         lines.extend(wrap(
             area["netorare_role"].as_str().unwrap_or(""),
@@ -113,8 +113,14 @@ pub fn render_lines(selected: usize, census_line: &str, width: usize) -> Vec<Str
         ));
     }
     lines.push(String::new());
-    lines.push(format!("intake: {}", map["intake_law"].as_str().unwrap_or("")));
-    lines.push(format!("serving: {}", map["serving_law"].as_str().unwrap_or("")));
+    lines.push(format!(
+        "intake: {}",
+        map["intake_law"].as_str().unwrap_or("")
+    ));
+    lines.push(format!(
+        "serving: {}",
+        map["serving_law"].as_str().unwrap_or("")
+    ));
     lines.push(String::new());
     lines.push("j/k or arrows: move · r: refresh census · q: quit".to_string());
     lines
@@ -160,22 +166,22 @@ fn event_loop(out: &mut impl Write) -> std::io::Result<()> {
             )?;
         }
         out.flush()?;
-        if crossterm::event::poll(Duration::from_millis(250))? {
-            if let Event::Key(key) = read()? {
-                if key.kind != KeyEventKind::Press {
-                    continue;
+        if crossterm::event::poll(Duration::from_millis(250))?
+            && let Event::Key(key) = read()?
+        {
+            if key.kind != KeyEventKind::Press {
+                continue;
+            }
+            match key.code {
+                KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                KeyCode::Char('j') | KeyCode::Down => {
+                    selected = (selected + 1).min(area_count.saturating_sub(1));
                 }
-                match key.code {
-                    KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                    KeyCode::Char('j') | KeyCode::Down => {
-                        selected = (selected + 1).min(area_count.saturating_sub(1));
-                    }
-                    KeyCode::Char('k') | KeyCode::Up => {
-                        selected = selected.saturating_sub(1);
-                    }
-                    KeyCode::Char('r') => census_line = census_summary(),
-                    _ => {}
+                KeyCode::Char('k') | KeyCode::Up => {
+                    selected = selected.saturating_sub(1);
                 }
+                KeyCode::Char('r') => census_line = census_summary(),
+                _ => {}
             }
         }
     }
@@ -189,11 +195,20 @@ mod tests {
     fn render_shows_all_five_areas_and_the_quit_hint() {
         let lines = render_lines(0, "census: none", 100);
         let text = lines.join("\n");
-        for area in ["abliteration", "fine_tuning", "lora", "skills", "tool_calls"] {
+        for area in [
+            "abliteration",
+            "fine_tuning",
+            "lora",
+            "skills",
+            "tool_calls",
+        ] {
             assert!(text.contains(area), "missing area {area}");
         }
         assert!(text.contains("q: quit"));
-        assert!(text.contains("Apostate"), "abliteration home must name Apostate");
+        assert!(
+            text.contains("Apostate"),
+            "abliteration home must name Apostate"
+        );
     }
 
     #[test]
