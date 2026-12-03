@@ -65,7 +65,7 @@ Specified, gated (typed refusals until their run lanes land):
 <details>
 <summary><strong>Status</strong></summary>
 
-Development register **0.1.0** — the first release: the front desk
+Development register **0.2.0** — the front desk
 (census + plans + gated run contracts), the TUI (`netorare --tui`,
 headless-verified), and the Linux + Android (arm64-v8a) native builds,
 all gated on primo under the commission record
