@@ -10,7 +10,10 @@
 //! as the one supported version.
 //!
 //! Usage: `netorare` (serve stdio) · `netorare --tui`
-//! (the terminal front desk) · `netorare --version`
+//! (the terminal front desk) · `netorare --run-job
+//! <spec.json>` (run one track job by hand — the same
+//! engine the MCP run tools drive) · `netorare
+//! --version`
 
 #![forbid(unsafe_code)]
 
@@ -89,6 +92,47 @@ fn main() -> ExitCode {
         Some("--version") => {
             println!("netorare {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
+        }
+        Some("--run-job") => {
+            let Some(spec_path) = args.get(1) else {
+                eprintln!("netorare: --run-job needs a spec path");
+                return ExitCode::from(2);
+            };
+            let spec = match netorare::jobs::read_json(std::path::Path::new(spec_path)) {
+                Ok(spec) => spec,
+                Err(e) => {
+                    eprintln!("netorare: cannot read job spec: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let record = match spec["track"].as_str() {
+                Some("abliteration") => netorare::abliteration::run_abliteration_job(&spec),
+                Some("finetune") | Some("lora") => netorare::jobs::run_finetune_job(&spec),
+                other => {
+                    eprintln!(
+                        "netorare: spec track must be finetune, lora, or abliteration (got {other:?})"
+                    );
+                    return ExitCode::from(2);
+                }
+            };
+            return match record {
+                Ok(record) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&record)
+                            .unwrap_or_else(|_| record.to_string())
+                    );
+                    if record["status"].as_str() == Some("registered") {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    }
+                }
+                Err(e) => {
+                    eprintln!("netorare: job spec refused: {e}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Some("--tui") => {
             return match netorare::tui::run() {

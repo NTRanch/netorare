@@ -1,12 +1,14 @@
 //! Tool implementations.
 //!
-//! v0 posture, stated plainly: the read-only census and
-//! plan tools are live; every model-mutating operation is
-//! a specified typed refusal (`NR-GATED`) naming the gate
-//! it waits on. A refusal is the honest surface for a
-//! capability whose run lane has not landed — the tool
-//! exists, its contract exists, and it will not pretend
-//! to execute.
+//! Posture, stated plainly: the read-only census and
+//! plan tools are live, and — since the tracks build —
+//! so are the runs. `finetune_run`, `lora_train`, and
+//! `abliteration_run` execute real jobs through the
+//! track engine (`jobs` / `abliteration`): ingest gate,
+//! dataset verification, device wait, adapter run,
+//! declared gates, provenance registration. What has not
+//! landed stays a typed refusal naming its gate — the
+//! surface never pretends.
 //!
 //! Failure taxonomy (fleet-wide): params failures return
 //! as protocol errors (`-32602`); domain failures return
@@ -64,20 +66,20 @@ pub fn fleet_map() -> Value {
             {
                 "area": "abliteration",
                 "estate_home": "Apostate (NTRanch/apostate) owns the surgery programme: direction extraction, weight surgery, preservation + two-directional refusal gates, artifact+manifest contract. Heretic is the upstream reference of record (intake only, never run). Twilight's A2 catalog is the registration point; rose serves",
-                "netorare_role": "orchestration only: register Apostate manifests, surface its gate numbers, enforce the two-directional refusal gate before any catalog registration. Netorare never reimplements the surgery",
-                "v0_state": "plan-live; run is a typed refusal (NR-GATED) until its run lane lands"
+                "netorare_role": "orchestration: direction by Apostate R0 (invoked, never reimplemented), surgery applied to a copy by the track worker, mandatory before/after measurement on the track probe sets, the two-directional refusal gate enforced before any registration",
+                "v0_state": "track-live (checkpoint directories): ingest, Apostate direction, measured surgery, verdict, registry. GGUF bases refuse by name — Apostate R0's scope is checkpoint dirs"
             },
             {
                 "area": "fine_tuning",
                 "estate_home": "phlow owns the measurement half: trainlab (split/reward/receipt discipline), autoresearch (hash-chained promotion ledger), calibration (dataset export). The trainer backend is the fleet's named open follow-up; no general fine-tuning run lane exists yet",
-                "netorare_role": "plan, gate, and provenance-record fine-tune runs, consuming trainlab receipts and calibration dataset exports rather than rebuilding them",
-                "v0_state": "plan-live; run is a typed refusal (NR-GATED) until its run lane lands"
+                "netorare_role": "the trainer backend, as jobs: frozen dataset manifests, trainer adapters (ai-toolkit; torch scripts in the g-ident shape), gate hooks as first-class steps, and a provenance registry for every output artefact — consuming trainlab receipts and calibration exports where a job declares them, not rebuilding the measurement half",
+                "v0_state": "track-live: finetune_run executes jobs end to end (ingest → dataset verify → device wait → adapter → gates → registry)"
             },
             {
                 "area": "lora",
                 "estate_home": "training proven as one-off trials (PEFT LLM pilot; kohya sd-scripts image pilot; training infra lost 2026-11-01, rebuild named). rose serves adapters (ADAPTER mechanism); boudoir enrols LoRA recipes as templates. No adapter registry exists",
-                "netorare_role": "the adapter census the fleet lacks: census adapters on disk, plan training, record adapter provenance, lineage, and gate status",
-                "v0_state": "census-live; training is a typed refusal (NR-GATED) until its run lane lands"
+                "netorare_role": "training through the fine-tune track (the ai-toolkit adapter is the LoRA shape of record) plus the registry the fleet lacked: every adapter registered with lineage (base hash, dataset manifest hash), recipe, and gate status",
+                "v0_state": "track-live: lora_train executes jobs through the fine-tune track; registered adapters carry full provenance"
             },
             {
                 "area": "skills",
@@ -157,15 +159,30 @@ fn alignment_plan(area: &str, target: &str) -> Result<Value, Failure> {
     }))
 }
 
-/// The typed refusal every mutating run returns in v0.
-fn gated_refusal(tool: &str, gate: &str) -> Failure {
-    domain(
-        "NR-GATED",
-        format!(
-            "{tool} is specified but its run lane has not landed; refused by gate: {gate}. \
-             Use alignment_plan to produce the gated plan for this operation."
-        ),
-    )
+/// Load a job spec for a run tool: inline as `spec`
+/// (a `netorare-job/1` object) or from `spec_path`.
+/// Forces the tool's own track when the spec omits it;
+/// a spec naming a different track is a params error.
+fn load_spec(args: &Value, track: &str) -> Result<Value, Failure> {
+    let mut spec = if let Some(spec) = args.get("spec").filter(|s| s.is_object()) {
+        spec.clone()
+    } else if let Some(path) = args.get("spec_path").and_then(Value::as_str) {
+        crate::jobs::read_json(Path::new(path)).map_err(params)?
+    } else {
+        return Err(params(
+            "run tools take a job spec: `spec` (object) or `spec_path`",
+        ));
+    };
+    match spec["track"].as_str() {
+        None => spec["track"] = json!(track),
+        Some(found) if found == track => {}
+        Some(found) => {
+            return Err(params(format!(
+                "spec track is {found}; this tool runs the {track} track"
+            )));
+        }
+    }
+    Ok(spec)
 }
 
 /// Dispatch one tool call by name.
@@ -177,9 +194,14 @@ pub fn dispatch(name: &str, args: &Value) -> Result<Value, Failure> {
             "version": env!("CARGO_PKG_VERSION"),
             "role": "The NTRanch NSFW fleet's model-alignment MCP server: twilight's NSFW sibling.",
             "areas": ["abliteration", "fine_tuning", "lora", "skills", "tool_calls"],
-            "live_tools": ["netorare_info", "fleet_census", "model_census", "alignment_plan"],
-            "gated_tools": ["abliteration_run", "finetune_run", "lora_train"],
-            "gated_state": "Mutating runs return NR-GATED typed refusals until their run lanes land.",
+            "live_tools": [
+                "netorare_info", "fleet_census", "model_census", "alignment_plan",
+                "dataset_manifest_create", "dataset_manifest_verify",
+                "finetune_run", "lora_train", "abliteration_run",
+                "job_list", "job_show", "artefact_registry"
+            ],
+            "gated_tools": [],
+            "gated_state": "The fine-tune, LoRA, and abliteration tracks are live: runs execute as gated jobs (ingest, dataset, device, adapter, gates, registry). Unlanded capabilities elsewhere in the surface still refuse by name.",
         })),
         "fleet_census" => Ok(fleet_map()),
         "model_census" => {
@@ -191,18 +213,63 @@ pub fn dispatch(name: &str, args: &Value) -> Result<Value, Failure> {
             let target = required_str(args, "target")?;
             alignment_plan(&area, &target)
         }
-        "abliteration_run" => Err(gated_refusal(
-            "abliteration_run",
-            "gguf-intake scan + a named abliteration run lane (Phase 2)",
-        )),
-        "finetune_run" => Err(gated_refusal(
-            "finetune_run",
-            "gguf-intake scan + a named fine-tuning run lane (Phase 2)",
-        )),
-        "lora_train" => Err(gated_refusal(
-            "lora_train",
-            "gguf-intake scan + a named LoRA training lane (Phase 2)",
-        )),
+        "dataset_manifest_create" => {
+            let root = required_str(args, "root")?;
+            let provenance = args.get("provenance").cloned().unwrap_or_else(|| json!({}));
+            let manifest = crate::dataset::create_manifest(Path::new(&root), &provenance)
+                .map_err(|e| domain("NR-DATASET", e))?;
+            if let Some(out) = args.get("out").and_then(Value::as_str) {
+                crate::jobs::write_json(Path::new(out), &manifest)
+                    .map_err(|e| domain("NR-DATASET", e))?;
+            }
+            Ok(manifest)
+        }
+        "dataset_manifest_verify" => {
+            let manifest = if let Some(path) = args.get("manifest_path").and_then(Value::as_str) {
+                crate::jobs::read_json(Path::new(path)).map_err(params)?
+            } else if let Some(manifest) = args.get("manifest").filter(|m| m.is_object()) {
+                manifest.clone()
+            } else {
+                return Err(params(
+                    "dataset_manifest_verify takes `manifest_path` or `manifest`",
+                ));
+            };
+            crate::dataset::verify_manifest(&manifest).map_err(|e| domain("NR-DATASET", e))
+        }
+        "finetune_run" => {
+            let spec = load_spec(args, "finetune")?;
+            crate::jobs::run_finetune_job(&spec).map_err(params)
+        }
+        "lora_train" => {
+            let spec = load_spec(args, "lora")?;
+            crate::jobs::run_finetune_job(&spec).map_err(params)
+        }
+        "abliteration_run" => {
+            let spec = load_spec(args, "abliteration")?;
+            crate::abliteration::run_abliteration_job(&spec).map_err(params)
+        }
+        "job_list" => Ok(json!({
+            "format": "netorare-job-list/1",
+            "jobs_root": crate::jobs::jobs_root().display().to_string(),
+            "jobs": crate::jobs::list_jobs(&crate::jobs::jobs_root()),
+        })),
+        "job_show" => {
+            let job_id = required_str(args, "job_id")?;
+            if job_id.contains('/') || job_id.contains('\\') || job_id.contains("..") {
+                return Err(params("job_id must be a bare job id"));
+            }
+            let path = crate::jobs::jobs_root()
+                .join("jobs")
+                .join(&job_id)
+                .join("record.json");
+            crate::jobs::read_json(&path)
+                .map_err(|e| domain("NR-NOT-FOUND", format!("no run record for {job_id}: {e}")))
+        }
+        "artefact_registry" => Ok(json!({
+            "format": "netorare-artefact-registry/1",
+            "jobs_root": crate::jobs::jobs_root().display().to_string(),
+            "entries": crate::jobs::read_registry(&crate::jobs::jobs_root()),
+        })),
         other => Err(params(format!("unknown tool: {other}"))),
     }
 }
@@ -220,12 +287,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gated_tools_refuse_with_stable_code() {
+    fn run_tools_require_a_spec() {
         for tool in ["abliteration_run", "finetune_run", "lora_train"] {
             let failure = dispatch(tool, &json!({})).expect_err("must refuse");
-            assert_eq!(failure.code, "NR-GATED");
-            assert!(!failure.is_params);
+            assert_eq!(failure.code, "NR-PARAMS");
+            assert!(failure.is_params);
         }
+    }
+
+    #[test]
+    fn run_tools_reject_a_foreign_track() {
+        let failure = dispatch(
+            "finetune_run",
+            &json!({"spec": {"track": "abliteration", "name": "x"}}),
+        )
+        .expect_err("must refuse");
+        assert!(failure.is_params);
     }
 
     #[test]

@@ -35,17 +35,24 @@ use crate::tools;
 const INSTRUCTIONS: &str = "Netorare — the NTRanch NSFW fleet's model-alignment server, \
     twilight's NSFW sibling. It aligns the fleet's model-modification work — abliteration, \
     fine-tuning, LoRA training and management, skills, and tool-call alignment — so one \
-    surface can work on any aspect of the NSFW fleet's models. The v0 surface is honest \
-    about its state: census and plan tools are live (fleet_census, model_census, \
-    alignment_plan, netorare_info); every mutating run (abliteration_run, finetune_run, \
-    lora_train) is a specified typed refusal (NR-GATED) until its run lane lands. The GGUF \
+    surface can work on any aspect of the NSFW fleet's models. Census and plan tools are \
+    live (fleet_census, model_census, alignment_plan, netorare_info), and so are the \
+    tracks: finetune_run, lora_train, and abliteration_run execute real jobs \
+    (a netorare-job/1 spec, inline or by spec_path) through the estate sequence — \
+    ingest gate, dataset-manifest verification, GPU device wait that never preempts, \
+    trainer adapter, declared gates (identity via the g-ident stage, the estate \
+    media-QA gate, or any gate command), and registration with full provenance. \
+    job_list, job_show, and artefact_registry read the run records back. The GGUF \
     intake gate binds every artefact: gguf-radar scan before first load, the 2026-11 \
-    poisoned repos hard-excluded by name. Runs are primo-local only, and every output \
-    artefact records full provenance before it is usable. Rose serves; Netorare aligns. \
-    NSFW-side only: nothing here crosses to the SFW side.";
+    poisoned repos hard-excluded by name. Runs are primo-local only. Rose serves; \
+    Netorare aligns. NSFW-side only: nothing here crosses to the SFW side.";
 
 fn s() -> Value {
     json!({"type": "string"})
+}
+
+fn o() -> Value {
+    json!({"type": "object"})
 }
 
 /// Build one schema object from (name, schema) pairs + required.
@@ -92,19 +99,47 @@ fn tool_definitions() -> Vec<Tool> {
             schema(&[("area", s()), ("target", s())], &["area", "target"]),
         ),
         (
+            "dataset_manifest_create",
+            "Create a netorare-dataset-manifest/1 for the dataset at `root`: every file hashed, the submitter's `provenance` block carried verbatim, a manifest hash over the file list. With `out`, the manifest is also written to that path. A fine-tune or LoRA job may only run against a manifest that verifies.",
+            schema(
+                &[("root", s()), ("provenance", o()), ("out", s())],
+                &["root"],
+            ),
+        ),
+        (
+            "dataset_manifest_verify",
+            "Verify a dataset manifest (by `manifest_path` or inline `manifest`) against the live tree: every recorded file present and unchanged, nothing added. The verdict names exactly what drifted.",
+            schema(&[("manifest_path", s()), ("manifest", o())], &[]),
+        ),
+        (
             "abliteration_run",
-            "SPECIFIED, GATED: run an abliteration pass on a model artefact. In v0 this is a typed refusal (NR-GATED) naming its gates — GGUF intake scan and a named run lane. It does not execute.",
-            schema(&[("target", s())], &["target"]),
+            "Run an abliteration job (a netorare-job/1 spec, inline as `spec` or by `spec_path`): ingest gate, Apostate R0 direction, before/after measurement on the track probe sets, surgery on a copy (the original is re-hashed to prove it untouched), the two-directional verdict, and registration. Checkpoint directories only; a GGUF base refuses by name. Returns the full run record.",
+            schema(&[("spec", o()), ("spec_path", s())], &[]),
         ),
         (
             "finetune_run",
-            "SPECIFIED, GATED: run a fine-tune against a base artefact. In v0 this is a typed refusal (NR-GATED) naming its gates — GGUF intake scan and a named run lane. It does not execute.",
-            schema(&[("target", s())], &["target"]),
+            "Run a fine-tune job (a netorare-job/1 spec, inline as `spec` or by `spec_path`): ingest gate, dataset-manifest verification, device wait, trainer adapter (ai_toolkit | torch_script), declared gates, and registration of every output with its provenance chain. Returns the full run record.",
+            schema(&[("spec", o()), ("spec_path", s())], &[]),
         ),
         (
             "lora_train",
-            "SPECIFIED, GATED: train a LoRA adapter against a base artefact. In v0 this is a typed refusal (NR-GATED) naming its gates — GGUF intake scan and a named training lane. It does not execute.",
-            schema(&[("target", s())], &["target"]),
+            "Run a LoRA training job through the fine-tune track (a netorare-job/1 spec, inline as `spec` or by `spec_path`): the ai-toolkit adapter is the LoRA shape of record. Same gates and registration as finetune_run. Returns the full run record.",
+            schema(&[("spec", o()), ("spec_path", s())], &[]),
+        ),
+        (
+            "job_list",
+            "List run records under the jobs root (NETORARE_JOBS_DIR), newest first: job id, track, status, and gate verdicts for every submitted job.",
+            schema(&[], &[]),
+        ),
+        (
+            "job_show",
+            "Read one job's full run record by `job_id`.",
+            schema(&[("job_id", s())], &["job_id"]),
+        ),
+        (
+            "artefact_registry",
+            "Read the artefact registry: every registered output with its provenance chain — base hash, dataset manifest hash (or direction artefact for abliteration), recipe, gate verdicts, and serving eligibility.",
+            schema(&[], &[]),
         ),
     ];
     specs

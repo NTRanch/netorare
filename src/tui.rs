@@ -1,17 +1,20 @@
 //! The netorare TUI — a full-screen terminal front desk
 //! for the same alignment map the MCP tools serve.
 //!
-//! One screen: the five domain areas on the left, the
+//! Two pages. Page one: the five domain areas, the
 //! selected area's estate home, Netorare's role, and its
-//! v0 state on the right, and a model-census summary
-//! line when `NETORARE_MODEL_DIR` names a directory.
-//! Keys: `j`/`k` or the arrow keys move, `r` re-runs the
-//! census, `q` or Esc quits.
+//! state, plus a model-census summary line when
+//! `NETORARE_MODEL_DIR` names a directory. Page two
+//! (Tab): the track jobs and the artefact registry —
+//! every submitted run with its status and gate
+//! verdicts. Keys: `j`/`k` or the arrow keys move, Tab
+//! switches pages, `r` refreshes, `q` or Esc quits.
 //!
-//! The render is a pure function of (selected area,
-//! census summary, width) so the gate tests exercise the
-//! exact lines the terminal shows; the event loop is a
-//! thin shell over it.
+//! The renders are pure functions so the gate tests
+//! exercise the exact lines the terminal shows; the
+//! event loop is a thin shell over them. The TUI is
+//! read-only: jobs are submitted through the MCP tools
+//! or `netorare --run-job`.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -53,6 +56,15 @@ fn census_summary() -> String {
     }
 }
 
+/// The jobs snapshot: run records plus the registry
+/// size, read from the jobs root.
+fn jobs_snapshot() -> (Vec<serde_json::Value>, usize) {
+    let root = crate::jobs::jobs_root();
+    let jobs = crate::jobs::list_jobs(&root);
+    let entries = crate::jobs::read_registry(&root).len();
+    (jobs, entries)
+}
+
 /// Wrap `text` at `width` columns with a fixed indent.
 fn wrap(text: &str, indent: &str, width: usize) -> Vec<String> {
     let budget = width.saturating_sub(indent.len()).max(8);
@@ -75,7 +87,21 @@ fn wrap(text: &str, indent: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// The full screen as lines — the pure render the tests
+/// Truncate every line to `width` columns.
+fn clip(lines: Vec<String>, width: usize) -> Vec<String> {
+    lines
+        .into_iter()
+        .map(|line| {
+            if line.chars().count() > width {
+                line.chars().take(width).collect()
+            } else {
+                line
+            }
+        })
+        .collect()
+}
+
+/// The map page as lines — the pure render the tests
 /// gate on. `selected` indexes the five fleet areas.
 pub fn render_lines(selected: usize, census_line: &str, width: usize) -> Vec<String> {
     let map = crate::tools::fleet_map();
@@ -122,17 +148,67 @@ pub fn render_lines(selected: usize, census_line: &str, width: usize) -> Vec<Str
         map["serving_law"].as_str().unwrap_or("")
     ));
     lines.push(String::new());
-    lines.push("j/k or arrows: move · r: refresh census · q: quit".to_string());
-    lines
-        .into_iter()
-        .map(|line| {
-            if line.chars().count() > width {
-                line.chars().take(width).collect()
-            } else {
-                line
-            }
-        })
-        .collect()
+    lines.push("j/k or arrows: move · tab: jobs page · r: refresh census · q: quit".to_string());
+    clip(lines, width)
+}
+
+/// The jobs page as lines — the pure render the tests
+/// gate on. One block per job: identity and status,
+/// then its gate verdicts.
+pub fn render_jobs_lines(
+    jobs: &[serde_json::Value],
+    registry_entries: usize,
+    width: usize,
+) -> Vec<String> {
+    let mut lines = vec![
+        format!("netorare {} — jobs & registry", env!("CARGO_PKG_VERSION")),
+        format!(
+            "jobs root: {} · registered artefacts: {registry_entries}",
+            crate::jobs::jobs_root().display()
+        ),
+        String::new(),
+    ];
+    if jobs.is_empty() {
+        lines.push(
+            "no jobs yet — submit one via finetune_run / lora_train / abliteration_run, or `netorare --run-job spec.json`"
+                .to_string(),
+        );
+    }
+    for job in jobs.iter().take(12) {
+        lines.extend(wrap(
+            &format!(
+                "{}  [{}] {} — {}",
+                job["job_id"].as_str().unwrap_or("?"),
+                job["track"].as_str().unwrap_or("?"),
+                job["name"].as_str().unwrap_or("?"),
+                job["status"].as_str().unwrap_or("?"),
+            ),
+            "",
+            width,
+        ));
+        let verdicts: Vec<String> = job["gates"].as_array().map_or_else(Vec::new, |gates| {
+            gates
+                .iter()
+                .map(|g| {
+                    format!(
+                        "{}={}",
+                        g["name"].as_str().unwrap_or("?"),
+                        g["verdict"].as_str().unwrap_or("?")
+                    )
+                })
+                .collect()
+        });
+        if !verdicts.is_empty() {
+            lines.extend(wrap(
+                &format!("gates: {}", verdicts.join(", ")),
+                "  ",
+                width,
+            ));
+        }
+    }
+    lines.push(String::new());
+    lines.push("tab: map page · r: refresh jobs · q: quit".to_string());
+    clip(lines, width)
 }
 
 /// Run the TUI until the operator quits. Restores the
@@ -152,10 +228,16 @@ fn event_loop(out: &mut impl Write) -> std::io::Result<()> {
         .as_array()
         .map_or(0, Vec::len);
     let mut selected = 0usize;
+    let mut page = 0usize;
     let mut census_line = census_summary();
+    let (mut jobs, mut registry_count) = jobs_snapshot();
     loop {
         let (cols, rows) = size()?;
-        let lines = render_lines(selected, &census_line, usize::from(cols));
+        let lines = if page == 0 {
+            render_lines(selected, &census_line, usize::from(cols))
+        } else {
+            render_jobs_lines(&jobs, registry_count, usize::from(cols))
+        };
         queue!(out, MoveTo(0, 0))?;
         for (i, line) in lines.iter().take(usize::from(rows)).enumerate() {
             queue!(
@@ -180,7 +262,13 @@ fn event_loop(out: &mut impl Write) -> std::io::Result<()> {
                 KeyCode::Char('k') | KeyCode::Up => {
                     selected = selected.saturating_sub(1);
                 }
-                KeyCode::Char('r') => census_line = census_summary(),
+                KeyCode::Tab => page = 1 - page,
+                KeyCode::Char('r') => {
+                    census_line = census_summary();
+                    let fresh = jobs_snapshot();
+                    jobs = fresh.0;
+                    registry_count = fresh.1;
+                }
                 _ => {}
             }
         }
@@ -217,5 +305,26 @@ mod tests {
         let marked: Vec<&String> = lines.iter().filter(|l| l.starts_with('>')).collect();
         assert_eq!(marked.len(), 1);
         assert!(marked[0].contains("lora"));
+    }
+
+    #[test]
+    fn jobs_page_names_jobs_and_verdicts() {
+        let jobs = vec![serde_json::json!({
+            "job_id": "job-1-x",
+            "track": "finetune",
+            "name": "fixture",
+            "status": "registered",
+            "gates": [{"name": "identity", "verdict": "recorded"}],
+        })];
+        let text = render_jobs_lines(&jobs, 3, 100).join("\n");
+        assert!(text.contains("job-1-x"));
+        assert!(text.contains("identity=recorded"));
+        assert!(text.contains("registered artefacts: 3"));
+    }
+
+    #[test]
+    fn jobs_page_empty_state_is_honest() {
+        let text = render_jobs_lines(&[], 0, 100).join("\n");
+        assert!(text.contains("no jobs yet"));
     }
 }
