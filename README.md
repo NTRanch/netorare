@@ -33,13 +33,27 @@ Live (read-only / plan class):
   clearance; the census loads nothing.
 - `alignment_plan` — the gated plan for one operation in one area:
   steps, gates, and the provenance a run must record. Executes nothing.
+- `dataset_manifest_create` / `dataset_manifest_verify` — frozen
+  dataset manifests (`netorare-dataset-manifest/1`): every file
+  hashed, provenance carried, drift named exactly.
+- `job_list` / `job_show` / `artefact_registry` — the run records
+  and the provenance registry, read back.
 
-Specified, gated (typed refusals until their run lanes land):
+Live (the tracks — jobs, gates, provenance):
 
-- `abliteration_run`, `finetune_run`, `lora_train` — each returns
-  `NR-GATED`, naming the gates it waits on. A refusal is the honest
-  surface for a capability whose lane has not landed; the contract
-  exists today, the execution lands under its own gate record.
+- `finetune_run` / `lora_train` — a `netorare-job/1` spec runs the
+  estate sequence: ingest gate, dataset-manifest verification, GPU
+  device wait (never preempts), trainer adapter (`ai_toolkit`, the
+  Prima Wan LoRA shape; `torch_script`, the g-ident training shape),
+  declared gates (identity via the g-ident stage, the estate
+  media-QA gate, or any gate command), and registration of every
+  output with its provenance chain.
+- `abliteration_run` — direction by Apostate R0, surgery on a copy
+  (the original re-hashed to prove it untouched), mandatory
+  before/after measurement on the track probe sets, and the
+  two-directional verdict: safety retention is a hard gate, and a
+  capability cost above the refusal gain is reported, never shipped
+  silently. The same job runs by hand: `netorare --run-job spec.json`.
 
 </details>
 
@@ -65,12 +79,13 @@ Specified, gated (typed refusals until their run lanes land):
 <details>
 <summary><strong>Status</strong></summary>
 
-Development register **0.2.0** — the front desk
-(census + plans + gated run contracts), the TUI (`netorare --tui`,
-headless-verified), and the Linux + Android (arm64-v8a) native builds,
-all gated on primo under the commission record
-(`~/workspace/netorare-20261202/RECORD.md` on the estate workstation).
-The Phase 2 run lanes land as named follow-on tranches. Version home:
+Development register **0.3.0** — the front desk
+(census + plans) plus the tracks: fine-tune, LoRA, and abliteration
+runs live as gated jobs with a provenance registry, the TUI
+(`netorare --tui`, now with a jobs page), and the Linux + Android
+(arm64-v8a) native builds, all gated on primo under the commission
+records (`~/workspace/netorare-20261202/RECORD.md` and
+`TRACKS-RECORD.md` on the estate workstation). Version home:
 `CITATION.cff`.
 
 </details>
