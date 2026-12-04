@@ -3,10 +3,31 @@
 //! The server type lives in [`server`], the tool
 //! implementations in [`tools`], the read-only artefact
 //! census in [`census`], and the stdio era guard in
-//! [`guard`].
+//! [`guard`]. The tracks build adds: [`ingest`] (the
+//! ingest gate), [`dataset`] (dataset manifests),
+//! [`device`] (GPU discipline), [`jobs`] (the job
+//! engine, adapters, gates, and the artefact registry),
+//! [`abliteration`] (the abliteration track), and
+//! [`exec`] (bounded subprocess execution).
 
+pub mod abliteration;
 pub mod census;
+pub mod dataset;
+pub mod device;
+pub mod exec;
 pub mod guard;
+pub mod ingest;
+pub mod jobs;
 pub mod server;
 pub mod tools;
 pub mod tui;
+
+/// Seconds since the Unix epoch, for record timestamps.
+/// A system-clock failure yields 0 rather than a panic:
+/// timestamps annotate records, they never gate them.
+pub fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}

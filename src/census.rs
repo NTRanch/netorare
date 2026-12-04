@@ -26,7 +26,7 @@ pub const HARD_EXCLUDED_PUBLISHERS: [&str; 2] = ["mir2k", "timdedid"];
 pub const MAX_ENTRIES: usize = 512;
 
 /// One artefact's kind, from its extension.
-fn kind_of(path: &Path) -> Option<&'static str> {
+pub fn kind_of(path: &Path) -> Option<&'static str> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "gguf" => Some("gguf"),
         "safetensors" => Some("safetensors"),
@@ -38,7 +38,7 @@ fn kind_of(path: &Path) -> Option<&'static str> {
 
 /// Whether the path names a hard-excluded publisher
 /// (case-insensitive, any path component).
-fn hard_excluded(path: &Path) -> bool {
+pub fn hard_excluded(path: &Path) -> bool {
     let text = path.to_string_lossy().to_ascii_lowercase();
     HARD_EXCLUDED_PUBLISHERS
         .iter()
