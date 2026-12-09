@@ -20,9 +20,17 @@
 //!   `-32022` naming the supported versions; the connection and the
 //!   process stay up, so a probe can continue with modern frames
 //! - unknown methods → `-32601`, answered here so the message text
-//!   matches the baseline exactly; only `server/discover`, `ping`,
+//!   matches the baseline exactly; only `server/discover`,
 //!   `tools/list`, and shape-validated `tools/call` frames are
 //!   forwarded to the SDK
+//! - `ping` carrying the modern era's `_meta` fields → answered
+//!   here with an empty result: ping is a stateless liveness
+//!   check, and the SDK has no ping handler — a forwarded modern
+//!   ping draws `-32601` once the service has served a request
+//!   (measured on the installed build, 2026-12-08). A `ping`
+//!   frame without those fields is forwarded untouched, so the
+//!   SDK's `_meta` era refusals (`-32022` legacy, `-32602`
+//!   missing/malformed) are preserved exactly.
 //! - notifications (no `id`) are dropped silently, as before
 //!
 //! Forwarded frames pass through byte-for-byte except that a missing
@@ -169,7 +177,14 @@ fn classify(line: &[u8]) -> Action {
                 .map_or(Value::Null, |v| Value::String(v.to_string()));
             Action::Respond(unsupported_version_frame(id, requested))
         }
-        "server/discover" | "ping" | "tools/list" => Action::Forward(normalize_params(value)),
+        "server/discover" | "tools/list" => Action::Forward(normalize_params(value)),
+        "ping" => {
+            if ping_is_modern(&value) {
+                Action::Respond(json!({"jsonrpc": "2.0", "id": id, "result": {}}))
+            } else {
+                Action::Forward(normalize_params(value))
+            }
+        }
         "tools/call" => match validate_call(object) {
             Ok(()) => Action::Forward(value),
             Err(message) => Action::Respond(error_frame(id, INVALID_PARAMS, &message)),
@@ -190,6 +205,29 @@ fn normalize_params(mut value: Value) -> Value {
         }
     }
     value
+}
+
+/// Whether a frame's `params._meta` carries the modern era's
+/// required fields, as the SDK validates them on every forwarded
+/// request: `io.modelcontextprotocol/protocolVersion` naming the
+/// modern version, and `io.modelcontextprotocol/clientCapabilities`
+/// present as an object.
+fn ping_is_modern(value: &Value) -> bool {
+    let Some(meta) = value
+        .get("params")
+        .and_then(|p| p.get("_meta"))
+        .and_then(Value::as_object)
+    else {
+        return false;
+    };
+    let version_ok = meta
+        .get("io.modelcontextprotocol/protocolVersion")
+        .and_then(Value::as_str)
+        == Some(MODERN_VERSION);
+    let caps_ok = meta
+        .get("io.modelcontextprotocol/clientCapabilities")
+        .is_some_and(Value::is_object);
+    version_ok && caps_ok
 }
 
 /// Shape-check a `tools/call` frame against the baseline's params
@@ -453,7 +491,6 @@ mod tests {
             "{\"id\":1,\"method\":\"server/discover\",\"params\":{\"_meta\":{}}}",
             "{\"id\":2,\"method\":\"tools/list\",\"params\":{\"_meta\":{}}}",
             "{\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"list_projects\",\"arguments\":{},\"_meta\":{}}}",
-            "{\"id\":4,\"method\":\"ping\"}",
         ] {
             match classify_str(frame) {
                 Action::Forward(_) => {}
@@ -464,6 +501,38 @@ mod tests {
         match classify_str("{\"id\":9,\"method\":\"tools/list\",\"params\":\"x\"}") {
             Action::Forward(f) => assert_eq!(f["params"], json!({})),
             other => panic!("expected forward, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn modern_ping_is_answered_at_the_guard() {
+        let frame = "{\"id\":4,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+        match classify_str(frame) {
+            Action::Respond(f) => {
+                assert_eq!(f["id"], 4);
+                assert_eq!(f["result"], json!({}));
+                assert!(f.get("error").is_none());
+            }
+            other => panic!("expected respond, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn non_modern_ping_forwards_to_the_sdks_era_refusals() {
+        // Legacy-era _meta: forwarded, so the SDK refuses it
+        // (-32022). Missing or malformed _meta: forwarded, so the
+        // SDK refuses it (-32602). The guard answers only a
+        // modern-era ping; the era discipline is unchanged.
+        for frame in [
+            "{\"id\":1,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2025-06-18\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+            "{\"id\":2,\"method\":\"ping\"}",
+            "{\"id\":3,\"method\":\"ping\",\"params\":{}}",
+            "{\"id\":4,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}",
+        ] {
+            match classify_str(frame) {
+                Action::Forward(_) => {}
+                other => panic!("expected forward for {frame}, got {other:?}"),
+            }
         }
     }
 }
