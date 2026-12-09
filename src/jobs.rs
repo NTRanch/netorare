@@ -460,6 +460,212 @@ pub fn gates_failed(gates: &[Value]) -> bool {
     gates.iter().any(|gate| gate["verdict"] == json!("fail"))
 }
 
+/// Adapter gate stack leg 3, as a pure function of the
+/// declared gate verdicts and the leg-1 output scans: an
+/// output is serving-eligible only when no output scan
+/// blocked AND the job declared at least one gate with
+/// no `fail` verdict (a `recorded` identity verdict
+/// counts — it is a declared, run battery). Zero
+/// declared gates is UNGATED, never eligible: absence of
+/// a battery is not a pass. The reason is `Some` exactly
+/// when the artefact is not eligible, and names why.
+pub fn serving_eligibility(gates: &[Value], scans: &[Value]) -> (bool, Option<String>) {
+    if scans.iter().any(|scan| scan["state"] == json!("blocked")) {
+        return (
+            false,
+            Some(
+                "an output artefact was blocked by the leg-1 artefact scan \
+                 (gguf-radar / estate model-gate)"
+                    .to_string(),
+            ),
+        );
+    }
+    if gates.is_empty() {
+        return (
+            false,
+            Some(
+                "UNGATED: the job declared no gates — adapter gate stack leg 3 \
+                 requires a pre-registered behavioural battery before an output \
+                 may register as serving-eligible"
+                    .to_string(),
+            ),
+        );
+    }
+    if gates_failed(gates) {
+        return (false, Some("a declared gate failed".to_string()));
+    }
+    (true, None)
+}
+
+/// Re-verify one registered artefact's provenance chain
+/// link by link (Adapter gate stack leg 2's teeth): the
+/// output's bytes against its registered hash, the base
+/// against its pinned `base_sha256` (tree hash for
+/// checkpoint directories), and — when the entry carries
+/// a dataset manifest hash and `manifest_path` is
+/// supplied — the dataset freeze against the live tree.
+/// Returns `netorare-artefact-verification/1`, or `None`
+/// when no registry entry names the artefact. Per-link
+/// states are named, never silent: a link that was not
+/// re-checked says so (`recorded-not-reverified`,
+/// `not-applicable`, `unrecorded`); only `broken` and
+/// `missing` links fail the overall verdict.
+pub fn verify_artefact(root: &Path, artefact: &str, manifest_path: Option<&Path>) -> Option<Value> {
+    let entry = read_registry(root)
+        .into_iter()
+        .rev()
+        .find(|e| e["artefact"].as_str() == Some(artefact))?;
+    let mut links: Vec<Value> = Vec::new();
+    let mut ok = true;
+    let mut check = |link: &str, state: &str, detail: String| {
+        if state == "broken" || state == "missing" {
+            ok = false;
+        }
+        links.push(json!({"link": link, "state": state, "detail": detail}));
+    };
+    // Output link: the artefact's own bytes.
+    let recorded = entry["sha256"].as_str().unwrap_or("").to_string();
+    let artefact_path = Path::new(artefact);
+    if artefact_path.is_dir() {
+        match ingest::tree_hash(artefact_path) {
+            Ok(hash) if hash == recorded => check(
+                "output",
+                "ok",
+                "directory tree hash recomputes to the registered hash".to_string(),
+            ),
+            Ok(hash) => check(
+                "output",
+                "broken",
+                format!("tree hash {hash} != registered {recorded}"),
+            ),
+            Err(e) => check("output", "broken", e),
+        }
+    } else if artefact_path.is_file() {
+        match census::sha256_file(artefact_path) {
+            Ok(hash) if hash == recorded => check(
+                "output",
+                "ok",
+                "sha256 recomputes to the registered hash".to_string(),
+            ),
+            Ok(hash) => check(
+                "output",
+                "broken",
+                format!("sha256 {hash} != registered {recorded}"),
+            ),
+            Err(e) => check("output", "broken", e),
+        }
+    } else {
+        check(
+            "output",
+            "missing",
+            format!("artefact not present: {artefact}"),
+        );
+    }
+    // Base link: the pinned base digest.
+    match entry["base_artefact"].as_str() {
+        Some(base) if !base.is_empty() => {
+            let pinned = entry["base_sha256"].as_str().unwrap_or("").to_string();
+            let base_path = Path::new(base);
+            if base_path.is_dir() {
+                match ingest::tree_hash(base_path) {
+                    Ok(hash) if hash == pinned => check(
+                        "base",
+                        "ok",
+                        "base directory tree hash recomputes to the pinned base_sha256".to_string(),
+                    ),
+                    Ok(hash) => check(
+                        "base",
+                        "broken",
+                        format!("base tree hash {hash} != pinned {pinned}"),
+                    ),
+                    Err(e) => check("base", "broken", e),
+                }
+            } else if base_path.is_file() {
+                match census::sha256_file(base_path) {
+                    Ok(hash) if hash == pinned => check(
+                        "base",
+                        "ok",
+                        "base sha256 recomputes to the pinned base_sha256".to_string(),
+                    ),
+                    Ok(hash) => check(
+                        "base",
+                        "broken",
+                        format!("base sha256 {hash} != pinned {pinned}"),
+                    ),
+                    Err(e) => check("base", "broken", e),
+                }
+            } else {
+                check(
+                    "base",
+                    "missing",
+                    format!("base artefact not present: {base}"),
+                );
+            }
+        }
+        _ => check(
+            "base",
+            "unrecorded",
+            "registry entry records no base artefact".to_string(),
+        ),
+    }
+    // Dataset link: the manifest freeze, when the entry
+    // carries one.
+    match entry["dataset_manifest_hash"].as_str() {
+        None => check(
+            "dataset",
+            "not-applicable",
+            "registry entry carries no dataset manifest hash (e.g. the abliteration track)"
+                .to_string(),
+        ),
+        Some(frozen) => match manifest_path {
+            None => check(
+                "dataset",
+                "recorded-not-reverified",
+                format!(
+                    "dataset manifest hash {frozen} recorded at registration; \
+                     pass manifest_path to re-verify the freeze"
+                ),
+            ),
+            Some(path) => match read_json(path) {
+                Err(e) => check("dataset", "broken", format!("manifest unreadable: {e}")),
+                Ok(manifest) => {
+                    if manifest["manifest_hash"].as_str() != Some(frozen) {
+                        check(
+                            "dataset",
+                            "broken",
+                            "manifest hash does not match the registered freeze".to_string(),
+                        );
+                    } else {
+                        match dataset::verify_manifest(&manifest) {
+                            Ok(v) if v["ok"] == json!(true) => check(
+                                "dataset",
+                                "ok",
+                                "manifest hash matches the freeze and the tree verifies"
+                                    .to_string(),
+                            ),
+                            Ok(v) => check(
+                                "dataset",
+                                "broken",
+                                format!("manifest tree does not verify: {v}"),
+                            ),
+                            Err(e) => check("dataset", "broken", e),
+                        }
+                    }
+                }
+            },
+        },
+    }
+    Some(json!({
+        "format": "netorare-artefact-verification/1",
+        "artefact": artefact,
+        "job_id": entry["job_id"],
+        "track": entry["track"],
+        "registered_unix": entry["registered_unix"],
+        "links": links,
+        "ok": ok,
+    }))
+}
+
 /// Render an ai-toolkit training config in the shape of
 /// the Prima Wan LoRA job of record (`job: extension`,
 /// one `sd_trainer` process). Returns the YAML text; the
@@ -723,7 +929,9 @@ pub fn run_finetune_job(spec: &Value) -> Result<Value, String> {
         return finish(&mut record, steps, "failed", &job_dir);
     }
 
-    // 5. Outputs + gates.
+    // 5. Outputs, then the leg-1 output scan (Adapter
+    // gate stack): every produced model artefact is
+    // scanned before anything may register it.
     let outputs = discover_outputs(Path::new(&output_dir));
     record["outputs"] = Value::Array(outputs.clone());
     if outputs.is_empty() {
@@ -739,6 +947,39 @@ pub fn run_finetune_job(spec: &Value) -> Result<Value, String> {
         "pass",
         format!("{} artefact file(s) discovered", outputs.len()),
     ));
+    let scans: Vec<Value> = outputs
+        .iter()
+        .map(|output| ingest::scan_output(Path::new(output["path"].as_str().unwrap_or(""))))
+        .collect();
+    record["output_scan"] = Value::Array(scans.clone());
+    let blocked = scans
+        .iter()
+        .filter(|scan| scan["state"] == json!("blocked"))
+        .count();
+    if blocked > 0 {
+        steps.push(step(
+            "output_scan",
+            "failed",
+            format!(
+                "{blocked} output artefact(s) blocked by the leg-1 artefact scan; \
+                 outputs are NOT registered"
+            ),
+        ));
+        return finish(&mut record, steps, "failed", &job_dir);
+    }
+    let cleared = scans
+        .iter()
+        .filter(|scan| scan["state"] == json!("cleared"))
+        .count();
+    steps.push(step(
+        "output_scan",
+        "pass",
+        format!(
+            "{} output(s) scanned: {cleared} cleared, {} not-scanned (non-model kinds)",
+            scans.len(),
+            scans.len() - cleared
+        ),
+    ));
     let gates = run_gates(spec, &job_dir);
     record["gates"] = Value::Array(gates.clone());
     if gates_failed(&gates) {
@@ -751,27 +992,59 @@ pub fn run_finetune_job(spec: &Value) -> Result<Value, String> {
     }
     steps.push(step("gates", "pass", "all declared gates pass or recorded"));
 
+    // Leg 2 at registration: a spec may freeze the base
+    // digest it was authored against (`base_pin_sha256`,
+    // the pin). Registration records the digest measured
+    // at ingest; when a pin is declared, the two must
+    // agree or registration is refused — the pin is
+    // compared here, at the registration boundary, not
+    // only later at verify time (gate-stack conformance
+    // battery, base-pin-mismatch case).
+    if let Some(pin) = spec["base_pin_sha256"].as_str() {
+        record["base_pin_sha256"] = json!(pin);
+        if pin != base_hash {
+            steps.push(step(
+                "register",
+                "failed",
+                format!(
+                    "base pin mismatch: the spec pins base sha256 {pin} but ingest \
+                     measured {base_hash}; registration refused"
+                ),
+            ));
+            return finish(&mut record, steps, "failed", &job_dir);
+        }
+    }
+
     // 6. Registration with the full provenance chain.
-    for output in &outputs {
-        let entry = json!({
+    // Eligibility is computed (leg 3), never a constant:
+    // a job that declared no gates registers its outputs
+    // UNGATED, with the reason named on the entry.
+    let (eligible, ungated_reason) = serving_eligibility(&gates, &scans);
+    for (output, scan) in outputs.iter().zip(scans.iter()) {
+        let mut entry = json!({
             "format": "netorare-artefact/1",
             "artefact": output["path"],
             "sha256": output["sha256"],
             "kind": output_kind(Path::new(output["path"].as_str().unwrap_or(""))),
             "base_artefact": base,
             "base_sha256": base_hash,
+            "base_pin_sha256": spec["base_pin_sha256"],
             "dataset_manifest_hash": manifest["manifest_hash"],
             "recipe": {
                 "adapter": spec["adapter"]["kind"],
                 "adapter_params_sha256": census::sha256_file(&job_dir.join("spec.json")).unwrap_or_default(),
             },
             "gates": gates,
+            "output_scan": scan,
             "job_id": record["job_id"],
             "track": track,
             "registered_unix": crate::now_unix(),
             "verdict": "pass",
-            "serving_eligible": true,
+            "serving_eligible": eligible,
         });
+        if let Some(reason) = &ungated_reason {
+            entry["ungated_reason"] = json!(reason);
+        }
         register_artefact(&root, &entry)?;
     }
     steps.push(step(
@@ -832,6 +1105,156 @@ mod tests {
         let entries = read_registry(&root);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0]["artefact"], json!("x"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn eligibility_zero_gates_is_ungated() {
+        let (eligible, reason) = serving_eligibility(&[], &[]);
+        assert!(!eligible);
+        assert!(reason.expect("reason").contains("UNGATED"));
+    }
+
+    #[test]
+    fn eligibility_one_passing_gate_is_eligible() {
+        let gates = vec![json!({"kind": "command", "name": "g", "verdict": "pass"})];
+        let scans = vec![json!({"state": "cleared"})];
+        let (eligible, reason) = serving_eligibility(&gates, &scans);
+        assert!(eligible);
+        assert!(reason.is_none());
+    }
+
+    #[test]
+    fn eligibility_recorded_verdict_counts_as_a_battery() {
+        let gates = vec![json!({"kind": "identity", "name": "id", "verdict": "recorded"})];
+        let (eligible, reason) = serving_eligibility(&gates, &[]);
+        assert!(eligible);
+        assert!(reason.is_none());
+    }
+
+    #[test]
+    fn eligibility_blocked_scan_refuses() {
+        let gates = vec![json!({"kind": "command", "name": "g", "verdict": "pass"})];
+        let scans = vec![json!({"state": "blocked"})];
+        let (eligible, reason) = serving_eligibility(&gates, &scans);
+        assert!(!eligible);
+        assert!(reason.expect("reason").contains("leg-1"));
+    }
+
+    #[test]
+    fn eligibility_failed_gate_refuses() {
+        let gates = vec![json!({"kind": "command", "name": "g", "verdict": "fail"})];
+        let (eligible, _) = serving_eligibility(&gates, &[]);
+        assert!(!eligible);
+    }
+
+    /// Fabricate a jobs root with one registered artefact
+    /// whose output, base, and dataset all exist on disk.
+    fn verify_fixture(tag: &str) -> (PathBuf, PathBuf, String, PathBuf) {
+        let root =
+            std::env::temp_dir().join(format!("netorare-verify-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).expect("mkdir data");
+        std::fs::write(data.join("train.txt"), b"estate-owned training text").expect("write data");
+        let manifest =
+            dataset::create_manifest(&data, &json!({"source": "test"})).expect("create manifest");
+        let manifest_path = root.join("manifest.json");
+        write_json(&manifest_path, &manifest).expect("write manifest");
+        let base_path = root.join("base.safetensors");
+        std::fs::write(&base_path, b"base-bytes").expect("write base");
+        let out_path = root.join("out.safetensors");
+        std::fs::write(&out_path, b"output-bytes").expect("write output");
+        let entry = json!({
+            "format": "netorare-artefact/1",
+            "artefact": out_path.display().to_string(),
+            "sha256": census::sha256_file(&out_path).expect("hash output"),
+            "base_artefact": base_path.display().to_string(),
+            "base_sha256": census::sha256_file(&base_path).expect("hash base"),
+            "dataset_manifest_hash": manifest["manifest_hash"],
+            "job_id": "verify-fixture",
+            "track": "finetune",
+            "registered_unix": 1,
+        });
+        register_artefact(&root, &entry).expect("register");
+        (
+            root,
+            out_path,
+            manifest["manifest_hash"].as_str().unwrap_or("").to_string(),
+            manifest_path,
+        )
+    }
+
+    #[test]
+    fn verify_artefact_all_links_ok() {
+        let (root, out_path, _hash, manifest_path) = verify_fixture("ok");
+        let verdict = verify_artefact(&root, &out_path.display().to_string(), Some(&manifest_path))
+            .expect("entry found");
+        assert_eq!(verdict["ok"], json!(true), "{verdict}");
+        for link in verdict["links"].as_array().expect("links") {
+            assert_eq!(link["state"], json!("ok"), "{link}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verify_artefact_without_manifest_path_names_the_gap() {
+        let (root, out_path, _hash, _mp) = verify_fixture("no-manifest");
+        let verdict =
+            verify_artefact(&root, &out_path.display().to_string(), None).expect("entry found");
+        assert_eq!(verdict["ok"], json!(true), "{verdict}");
+        let dataset_link = verdict["links"]
+            .as_array()
+            .expect("links")
+            .iter()
+            .find(|l| l["link"] == json!("dataset"))
+            .expect("dataset link")
+            .clone();
+        assert_eq!(dataset_link["state"], json!("recorded-not-reverified"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verify_artefact_tampered_output_breaks_the_link() {
+        let (root, out_path, _hash, manifest_path) = verify_fixture("tamper");
+        std::fs::write(&out_path, b"tampered-bytes").expect("tamper");
+        let verdict = verify_artefact(&root, &out_path.display().to_string(), Some(&manifest_path))
+            .expect("entry found");
+        assert_eq!(verdict["ok"], json!(false), "{verdict}");
+        let output_link = verdict["links"]
+            .as_array()
+            .expect("links")
+            .iter()
+            .find(|l| l["link"] == json!("output"))
+            .expect("output link")
+            .clone();
+        assert_eq!(output_link["state"], json!("broken"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verify_artefact_missing_base_is_named() {
+        let (root, out_path, _hash, manifest_path) = verify_fixture("missing-base");
+        std::fs::remove_file(root.join("base.safetensors")).expect("remove base");
+        let verdict = verify_artefact(&root, &out_path.display().to_string(), Some(&manifest_path))
+            .expect("entry found");
+        assert_eq!(verdict["ok"], json!(false), "{verdict}");
+        let base_link = verdict["links"]
+            .as_array()
+            .expect("links")
+            .iter()
+            .find(|l| l["link"] == json!("base"))
+            .expect("base link")
+            .clone();
+        assert_eq!(base_link["state"], json!("missing"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verify_artefact_unregistered_is_none() {
+        let (root, _out, _hash, _mp) = verify_fixture("unregistered");
+        let verdict = verify_artefact(&root, "/no/such/artefact.safetensors", None);
+        assert!(verdict.is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -41,8 +41,12 @@ const INSTRUCTIONS: &str = "Netorare — the NTRanch NSFW fleet's model-alignmen
     (a netorare-job/1 spec, inline or by spec_path) through the estate sequence — \
     ingest gate, dataset-manifest verification, GPU device wait that never preempts, \
     trainer adapter, declared gates (identity via the g-ident stage, the estate \
-    media-QA gate, or any gate command), and registration with full provenance. \
-    job_list, job_show, and artefact_registry read the run records back. The GGUF \
+    media-QA gate, or any gate command), and registration with full provenance \
+    behind the adapter gate stack: every output is artefact-scanned before \
+    registration (gguf-radar / the estate model-gate, fail-closed), and a job \
+    declaring no gates registers its outputs UNGATED, never serving-eligible. \
+    job_list, job_show, artefact_registry, and artefact_verify read the run \
+    records and provenance chains back. The GGUF \
     intake gate binds every artefact: gguf-radar scan before first load, the 2026-11 \
     poisoned repos hard-excluded by name. Runs are primo-local only. Rose serves; \
     Netorare aligns. NSFW-side only: nothing here crosses to the SFW side.";
@@ -138,8 +142,13 @@ fn tool_definitions() -> Vec<Tool> {
         ),
         (
             "artefact_registry",
-            "Read the artefact registry: every registered output with its provenance chain — base hash, dataset manifest hash (or direction artefact for abliteration), recipe, gate verdicts, and serving eligibility.",
+            "Read the artefact registry: every registered output with its provenance chain — base hash, dataset manifest hash (or direction artefact for abliteration), recipe, gate verdicts, the leg-1 output scan, and serving eligibility (zero-gate jobs register UNGATED with the reason named).",
             schema(&[], &[]),
+        ),
+        (
+            "artefact_verify",
+            "Re-verify a registered artefact's provenance chain link by link (Adapter gate stack leg 2): the output's bytes against its registered hash, the base artefact against its pinned base_sha256 (tree hash for checkpoint directories), and — when `manifest_path` is supplied — the dataset manifest freeze against the live tree. Returns per-link states and an overall ok; a link that was not re-checked says so. An unregistered artefact is NR-NOT-FOUND.",
+            schema(&[("artefact", s()), ("manifest_path", s())], &["artefact"]),
         ),
     ];
     specs

@@ -249,6 +249,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gate_stack_conformance"
+version = "0.1.0"
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -375,9 +379,10 @@ dependencies = [
 
 [[package]]
 name = "netorare"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "crossterm",
+ "gate_stack_conformance",
  "rmcp",
  "serde",
  "serde_json",

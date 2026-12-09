@@ -1,6 +1,6 @@
 [package]
 name = "netorare"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Netorare — the NTRanch NSFW fleet's model-alignment MCP server: abliteration, fine-tuning, LoRA, skills, and tool-call alignment for the fleet's local models, behind named gates with per-artefact provenance. Twilight's NSFW sibling. Modern MCP era only (2026-07-28)."
@@ -22,3 +22,10 @@ tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-th
 
 [lints.clippy]
 all = "warn"
+
+[dev-dependencies]
+# Gate-stack conformance battery (dev-only; zero runtime
+# dependencies). Path is the battery's seat home relative to
+# this worktree; the battery of record lives at
+# ~/workspace/gate-stack-conformance-20261208/battery/ (hatch).
+gate_stack_conformance = { path = "../gate-stack-conformance-20261208/battery" }

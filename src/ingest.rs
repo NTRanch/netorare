@@ -51,12 +51,28 @@ pub const MODEL_GATE_GAP: &str = "non-GGUF validation is sha256 + format structu
 /// minutes, not seconds.
 const RADAR_DEADLINE: Duration = Duration::from_secs(900);
 
+/// Model-gate scan deadline: the gate's runs over a
+/// produced artefact sit in the same deadline class as
+/// the job gates in `jobs.rs` (1800 s).
+const MODEL_GATE_DEADLINE: Duration = Duration::from_secs(1800);
+
 /// The gguf-radar binary: `NETORARE_GGUF_RADAR` when set,
-/// else the pinned estate install of record.
+/// else the installed estate install of record at /opt.
+/// (The previous default named a lane-seat venv that no
+/// longer exists; every GGUF ingest failed closed on it.
+/// Cured 2026-12-08, the same repoint the Parquet lane
+/// made on the model-gate seat shim.)
 pub fn radar_program() -> String {
-    std::env::var("NETORARE_GGUF_RADAR").unwrap_or_else(|_| {
-        "/home/phaedrus/.local/share/pax/gguf-radar-20261129/venv/bin/gguf-radar".to_string()
-    })
+    std::env::var("NETORARE_GGUF_RADAR")
+        .unwrap_or_else(|_| "/opt/gguf-radar/bin/gguf-radar".to_string())
+}
+
+/// The estate model-gate programme: `NETORARE_MODEL_GATE`
+/// when set, else the installed gate of record at /opt.
+/// The gate is a Python programme; it runs via `python3`.
+pub fn model_gate_program() -> String {
+    std::env::var("NETORARE_MODEL_GATE")
+        .unwrap_or_else(|_| "/opt/model-gate/bin/model_gate.py".to_string())
 }
 
 /// Whether the path names a hard-excluded repo: the
@@ -265,6 +281,141 @@ pub fn ingest(path: &Path) -> Value {
     }
 }
 
+/// The Adapter gate stack's leg-1 scan for one PRODUCED
+/// artefact — a job output, as opposed to a base, which
+/// [`ingest`] gates. The verdict is
+/// `netorare-output-scan/1` data: `cleared` is the only
+/// state registration may proceed on for a model
+/// artefact; `blocked` refuses (a gate FAIL or
+/// SUSPICIOUS, a hard-excluded name, or a gate that
+/// cannot run or cannot be parsed — fail-closed);
+/// `not-scanned` names why the scan does not bind this
+/// kind (media and other non-model outputs — a declared
+/// media_qa gate binds those).
+pub fn scan_output(path: &Path) -> Value {
+    scan_output_with(path, &model_gate_program())
+}
+
+/// [`scan_output`] with the model-gate programme named:
+/// the injectable seam the unit tests drive with a stub
+/// gate, so no test depends on the installed gate.
+pub(crate) fn scan_output_with(path: &Path, gate_program: &str) -> Value {
+    let base = json!({
+        "format": "netorare-output-scan/1",
+        "artefact": path.display().to_string(),
+    });
+    let verdict = |state: &str, gate: &str, detail: String, extra: Value| {
+        let mut out = base.clone();
+        out["state"] = json!(state);
+        out["gate"] = json!(gate);
+        out["detail"] = json!(detail);
+        if let Value::Object(map) = extra {
+            for (key, value) in map {
+                out[key] = value;
+            }
+        }
+        out
+    };
+    if hard_excluded(path) {
+        return verdict(
+            "blocked",
+            "name",
+            "output names a hard-excluded 2026-11 repo; refused by name before any scan"
+                .to_string(),
+            json!({}),
+        );
+    }
+    if !path.is_file() {
+        return verdict(
+            "blocked",
+            "none",
+            format!("output does not exist as a file: {}", path.display()),
+            json!({}),
+        );
+    }
+    match census::kind_of(path) {
+        Some("gguf") => {
+            let inner = ingest(path);
+            let state = if inner["state"] == json!("cleared") {
+                "cleared"
+            } else {
+                "blocked"
+            };
+            verdict(
+                state,
+                "gguf-radar",
+                inner["detail"].as_str().unwrap_or("").to_string(),
+                json!({"sha256": inner["sha256"]}),
+            )
+        }
+        Some(kind @ ("safetensors" | "weights-bin" | "torch-checkpoint")) => {
+            let hash = match census::sha256_file(path) {
+                Ok(hash) => hash,
+                Err(e) => return verdict("blocked", "model-gate", e, json!({})),
+            };
+            let extra = json!({"sha256": hash});
+            let args = vec![
+                gate_program.to_string(),
+                "--json".to_string(),
+                "--expected-sha256".to_string(),
+                hash,
+                path.display().to_string(),
+            ];
+            match exec::run_bounded("python3", &args, None, &[], MODEL_GATE_DEADLINE) {
+                Ok(outcome) if outcome.timed_out => verdict(
+                    "blocked",
+                    "model-gate",
+                    "model-gate run timed out; fail-closed".to_string(),
+                    extra,
+                ),
+                Ok(outcome) => {
+                    let parsed: Option<Value> = serde_json::from_str(&outcome.stdout).ok();
+                    match parsed.as_ref().and_then(|v| v["verdict"].as_str()) {
+                        Some("PASS") => verdict(
+                            "cleared",
+                            "model-gate",
+                            format!("estate model-gate verdict PASS ({kind})"),
+                            extra,
+                        ),
+                        Some(other) => verdict(
+                            "blocked",
+                            "model-gate",
+                            format!(
+                                "estate model-gate verdict {other} blocks registration                                  (gate exit {:?}); SUSPICIOUS blocks under intake law",
+                                outcome.code
+                            ),
+                            extra,
+                        ),
+                        None => verdict(
+                            "blocked",
+                            "model-gate",
+                            format!(
+                                "model-gate output unparseable (exit {:?}); fail-closed: {}",
+                                outcome.code,
+                                exec::tail(&outcome.stdout, 300)
+                            ),
+                            extra,
+                        ),
+                    }
+                }
+                Err(e) => verdict(
+                    "blocked",
+                    "model-gate",
+                    format!("model-gate could not run: {e}"),
+                    extra,
+                ),
+            }
+        }
+        _ => verdict(
+            "not-scanned",
+            "none",
+            "not a model artefact kind (media or unrecognised); the leg-1 scan binds              model artefacts only — a declared media_qa gate binds media outputs"
+                .to_string(),
+            json!({}),
+        ),
+    }
+}
+
 /// Directory artefacts: HF checkpoint dirs — config must
 /// parse, every safetensors shard must validate, and the
 /// tree hash is the artefact identity.
@@ -365,5 +516,114 @@ mod tests {
         ));
         assert_eq!(verdict["state"], json!("hard-excluded"));
         assert_eq!(verdict["cleared"], json!(false));
+    }
+
+    /// A stub model-gate: a Python script printing one
+    /// fixed JSON verdict. When `marker` is named, the
+    /// stub creates that file first, so a test can prove
+    /// whether the gate was invoked at all.
+    fn stub_gate(dir: &Path, verdict: &str, marker: Option<&Path>) -> std::path::PathBuf {
+        let script = dir.join("stub_gate.py");
+        let marker_line = match marker {
+            Some(m) => format!("open('{}', 'w').write('ran')\n", m.display()),
+            None => String::new(),
+        };
+        let body =
+            format!("import json\n{marker_line}print(json.dumps({{'verdict': '{verdict}'}}))\n");
+        std::fs::write(&script, body).expect("write stub gate");
+        script
+    }
+
+    fn scan_fixture_dir(tag: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("netorare-scan-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    /// A minimal valid safetensors file: one f32 tensor.
+    fn write_tiny_safetensors(path: &Path) {
+        let header = br#"{"w":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#;
+        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(header);
+        bytes.extend_from_slice(&[0u8; 4]);
+        std::fs::write(path, bytes).expect("write safetensors fixture");
+    }
+
+    #[test]
+    fn scan_output_pass_clears() {
+        let dir = scan_fixture_dir("pass");
+        let artefact = dir.join("out.safetensors");
+        write_tiny_safetensors(&artefact);
+        let gate = stub_gate(&dir, "PASS", None);
+        let scan = scan_output_with(&artefact, gate.to_str().expect("gate path"));
+        assert_eq!(scan["state"], json!("cleared"));
+        assert_eq!(scan["gate"], json!("model-gate"));
+        assert!(scan["sha256"].as_str().is_some_and(|h| h.len() == 64));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_output_fail_blocks() {
+        let dir = scan_fixture_dir("fail");
+        let artefact = dir.join("out.safetensors");
+        write_tiny_safetensors(&artefact);
+        let gate = stub_gate(&dir, "FAIL", None);
+        let scan = scan_output_with(&artefact, gate.to_str().expect("gate path"));
+        assert_eq!(scan["state"], json!("blocked"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_output_suspicious_blocks() {
+        let dir = scan_fixture_dir("suspicious");
+        let artefact = dir.join("out.safetensors");
+        write_tiny_safetensors(&artefact);
+        let gate = stub_gate(&dir, "SUSPICIOUS", None);
+        let scan = scan_output_with(&artefact, gate.to_str().expect("gate path"));
+        assert_eq!(scan["state"], json!("blocked"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_output_missing_gate_blocks_fail_closed() {
+        let dir = scan_fixture_dir("missing-gate");
+        let artefact = dir.join("out.safetensors");
+        write_tiny_safetensors(&artefact);
+        let missing = dir.join("no-such-gate.py");
+        let scan = scan_output_with(&artefact, missing.to_str().expect("gate path"));
+        assert_eq!(scan["state"], json!("blocked"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_output_hard_excluded_never_invokes_the_gate() {
+        let dir = scan_fixture_dir("excluded");
+        let sub = dir.join("timdedid_qwen3-cyber-uncensored");
+        std::fs::create_dir_all(&sub).expect("mkdir sub");
+        let artefact = sub.join("out.safetensors");
+        write_tiny_safetensors(&artefact);
+        let marker = dir.join("gate-ran.marker");
+        let gate = stub_gate(&dir, "PASS", Some(&marker));
+        let scan = scan_output_with(&artefact, gate.to_str().expect("gate path"));
+        assert_eq!(scan["state"], json!("blocked"));
+        assert_eq!(scan["gate"], json!("name"));
+        assert!(
+            !marker.exists(),
+            "the gate must not run for a hard-excluded name"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_output_media_is_not_scanned() {
+        let dir = scan_fixture_dir("media");
+        let artefact = dir.join("sample.wav");
+        std::fs::write(&artefact, b"RIFF").expect("write media fixture");
+        let gate = stub_gate(&dir, "FAIL", None);
+        let scan = scan_output_with(&artefact, gate.to_str().expect("gate path"));
+        assert_eq!(scan["state"], json!("not-scanned"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

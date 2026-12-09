@@ -79,7 +79,7 @@ pub fn fleet_map() -> Value {
                 "area": "lora",
                 "estate_home": "training proven as one-off trials (PEFT LLM pilot; kohya sd-scripts image pilot; training infra lost 2026-11-01, rebuild named). rose serves adapters (ADAPTER mechanism); boudoir enrols LoRA recipes as templates. No adapter registry exists",
                 "netorare_role": "training through the fine-tune track (the ai-toolkit adapter is the LoRA shape of record) plus the registry the fleet lacked: every adapter registered with lineage (base hash, dataset manifest hash), recipe, and gate status",
-                "v0_state": "track-live: lora_train executes jobs through the fine-tune track; registered adapters carry full provenance"
+                "v0_state": "track-live: lora_train executes jobs through the fine-tune track; registered adapters carry full provenance. Since 0.4.0 registration sits behind the adapter gate stack: leg-1 output artefact scan before registration (gguf-radar / estate model-gate, fail-closed), leg-3 computed eligibility (zero-gate jobs register UNGATED, never eligible), and artefact_verify re-checks the provenance chain link by link"
             },
             {
                 "area": "skills",
@@ -198,7 +198,7 @@ pub fn dispatch(name: &str, args: &Value) -> Result<Value, Failure> {
                 "netorare_info", "fleet_census", "model_census", "alignment_plan",
                 "dataset_manifest_create", "dataset_manifest_verify",
                 "finetune_run", "lora_train", "abliteration_run",
-                "job_list", "job_show", "artefact_registry"
+                "job_list", "job_show", "artefact_registry", "artefact_verify"
             ],
             "gated_tools": [],
             "gated_state": "The fine-tune, LoRA, and abliteration tracks are live: runs execute as gated jobs (ingest, dataset, device, adapter, gates, registry). Unlanded capabilities elsewhere in the surface still refuse by name.",
@@ -270,6 +270,21 @@ pub fn dispatch(name: &str, args: &Value) -> Result<Value, Failure> {
             "jobs_root": crate::jobs::jobs_root().display().to_string(),
             "entries": crate::jobs::read_registry(&crate::jobs::jobs_root()),
         })),
+        "artefact_verify" => {
+            let artefact = required_str(args, "artefact")?;
+            let manifest_path = args.get("manifest_path").and_then(Value::as_str);
+            crate::jobs::verify_artefact(
+                &crate::jobs::jobs_root(),
+                &artefact,
+                manifest_path.map(Path::new),
+            )
+            .ok_or_else(|| {
+                domain(
+                    "NR-NOT-FOUND",
+                    format!("no registry entry names artefact: {artefact}"),
+                )
+            })
+        }
         other => Err(params(format!("unknown tool: {other}"))),
     }
 }

@@ -531,6 +531,7 @@ pub fn run_abliteration_job(spec: &Value) -> Result<Value, String> {
         "kind": "checkpoint-dir",
         "base_artefact": base,
         "base_sha256": base_hash,
+        "base_pin_sha256": spec["base_pin_sha256"],
         "dataset_manifest_hash": Value::Null,
         "recipe": {
             "track": "abliteration",
@@ -553,6 +554,29 @@ pub fn run_abliteration_job(spec: &Value) -> Result<Value, String> {
         "verdict": verdict_name,
         "serving_eligible": eligible,
     });
+    // Leg 2 at registration (the same boundary law as
+    // the fine-tune track): a declared base pin must
+    // agree with the digest measured at ingest, or the
+    // artefact is not registered.
+    if let Some(pin) = spec["base_pin_sha256"].as_str() {
+        record["base_pin_sha256"] = json!(pin);
+        if pin != base_hash {
+            record["verdict"] = json!({
+                "verdict": "base-pin-mismatch",
+                "serving_eligible": false,
+                "detail": format!(
+                    "the spec pins base sha256 {pin} but ingest measured {base_hash}; \
+                     registration refused"
+                ),
+            });
+            steps.push(jobs::step(
+                "register",
+                "refused",
+                "base pin mismatch; artefact not registered",
+            ));
+            return finish(&mut record, steps, "refused", &job_dir);
+        }
+    }
     jobs::register_artefact(&root, &entry)?;
     steps.push(jobs::step(
         "register",
