@@ -21,8 +21,9 @@
 //!   process stay up, so a probe can continue with modern frames
 //! - unknown methods → `-32601`, answered here so the message text
 //!   matches the baseline exactly; only `server/discover`,
-//!   `tools/list`, and shape-validated `tools/call` frames are
-//!   forwarded to the SDK
+//!   `tools/list`, `resources/list`, and shape-validated
+//!   `tools/call` / `resources/read` frames are forwarded to
+//!   the SDK
 //! - `ping` carrying the modern era's `_meta` fields → answered
 //!   here with an empty result: ping is a stateless liveness
 //!   check, and the SDK has no ping handler — a forwarded modern
@@ -177,7 +178,9 @@ fn classify(line: &[u8]) -> Action {
                 .map_or(Value::Null, |v| Value::String(v.to_string()));
             Action::Respond(unsupported_version_frame(id, requested))
         }
-        "server/discover" | "tools/list" => Action::Forward(normalize_params(value)),
+        "server/discover" | "tools/list" | "resources/list" => {
+            Action::Forward(normalize_params(value))
+        }
         "ping" => {
             if ping_is_modern(&value) {
                 Action::Respond(json!({"jsonrpc": "2.0", "id": id, "result": {}}))
@@ -186,6 +189,10 @@ fn classify(line: &[u8]) -> Action {
             }
         }
         "tools/call" => match validate_call(object) {
+            Ok(()) => Action::Forward(value),
+            Err(message) => Action::Respond(error_frame(id, INVALID_PARAMS, &message)),
+        },
+        "resources/read" => match validate_read(object) {
             Ok(()) => Action::Forward(value),
             Err(message) => Action::Respond(error_frame(id, INVALID_PARAMS, &message)),
         },
@@ -247,6 +254,21 @@ fn validate_call(object: &serde_json::Map<String, Value>) -> Result<(), String> 
         return Err("arguments must be a JSON object".to_string());
     }
     Ok(())
+}
+
+/// Shape-check a `resources/read` frame: `params` must carry
+/// a string `uri`, so a URI-less read gets the baseline's
+/// `-32602` here instead of dying inside the SDK's typed
+/// parser. A well-shaped read forwards; the handler owns the
+/// unknown-URI refusal.
+fn validate_read(object: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let Some(params) = object.get("params").filter(|p| p.is_object()) else {
+        return Err("resources/read requires a uri".to_string());
+    };
+    match params.get("uri") {
+        Some(Value::String(_)) => Ok(()),
+        _ => Err("resources/read requires a uri".to_string()),
+    }
 }
 
 async fn write_frame(stdout: &SharedStdout, frame: &Value) {
@@ -450,7 +472,7 @@ mod tests {
 
     #[test]
     fn unknown_methods_are_method_not_found() {
-        match classify_str("{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"resources/list\"}") {
+        match classify_str("{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"prompts/list\"}") {
             Action::Respond(f) => {
                 assert_eq!(f["error"]["code"], METHOD_NOT_FOUND);
                 assert_eq!(f["error"]["message"], "method not found");
@@ -501,6 +523,32 @@ mod tests {
         match classify_str("{\"id\":9,\"method\":\"tools/list\",\"params\":\"x\"}") {
             Action::Forward(f) => assert_eq!(f["params"], json!({})),
             other => panic!("expected forward, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resources_frames_forward_and_reads_are_shape_validated() {
+        for frame in [
+            "{\"id\":1,\"method\":\"resources/list\",\"params\":{\"_meta\":{}}}",
+            "{\"id\":2,\"method\":\"resources/read\",\"params\":{\"uri\":\"ui://netorare/model-census-board\",\"_meta\":{}}}",
+        ] {
+            match classify_str(frame) {
+                Action::Forward(_) => {}
+                other => panic!("expected forward for {frame}, got {other:?}"),
+            }
+        }
+        for frame in [
+            "{\"id\":1,\"method\":\"resources/read\"}",
+            "{\"id\":2,\"method\":\"resources/read\",\"params\":{}}",
+            "{\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":7}}",
+        ] {
+            match classify_str(frame) {
+                Action::Respond(f) => {
+                    assert_eq!(f["error"]["code"], INVALID_PARAMS);
+                    assert_eq!(f["error"]["message"], "resources/read requires a uri");
+                }
+                other => panic!("expected respond for {frame}, got {other:?}"),
+            }
         }
     }
 
