@@ -21,9 +21,10 @@
 //!   process stay up, so a probe can continue with modern frames
 //! - unknown methods → `-32601`, answered here so the message text
 //!   matches the baseline exactly; only `server/discover`,
-//!   `tools/list`, `resources/list`, and shape-validated
-//!   `tools/call` / `resources/read` frames are forwarded to
-//!   the SDK
+//!   `tools/list`, `resources/list`, shape-validated
+//!   `tools/call` / `resources/read`, and the SEP-2663
+//!   `tasks/get` / `tasks/update` / `tasks/cancel` frames
+//!   are forwarded to the SDK
 //! - `ping` carrying the modern era's `_meta` fields → answered
 //!   here with an empty result: ping is a stateless liveness
 //!   check, and the SDK has no ping handler — a forwarded modern
@@ -188,6 +189,13 @@ fn classify(line: &[u8]) -> Action {
                 Action::Forward(normalize_params(value))
             }
         }
+        // SEP-2663 task operations ride to the SDK verbatim:
+        // the Tasks surface lives in the handler, and the
+        // guard has no shape contract of its own for them.
+        // (Fathom's guard was taught the same arm; without
+        // it, every tasks/* frame dies here as method not
+        // found.)
+        "tasks/get" | "tasks/update" | "tasks/cancel" => Action::Forward(value),
         "tools/call" => match validate_call(object) {
             Ok(()) => Action::Forward(value),
             Err(message) => Action::Respond(error_frame(id, INVALID_PARAMS, &message)),
@@ -550,6 +558,35 @@ mod tests {
                 other => panic!("expected respond for {frame}, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn tasks_frames_forward_verbatim() {
+        // SEP-2663: task requests ride to the SDK untouched —
+        // no params normalization, no shape contract at the
+        // guard. Without this arm every tasks/* frame died
+        // here as -32601.
+        for frame in [
+            "{\"id\":1,\"method\":\"tasks/get\",\"params\":{\"taskId\":\"task-1-1\"}}",
+            "{\"id\":2,\"method\":\"tasks/update\",\"params\":{\"taskId\":\"task-1-1\"}}",
+            "{\"id\":3,\"method\":\"tasks/cancel\",\"params\":{\"taskId\":\"task-1-1\"}}",
+        ] {
+            match classify_str(frame) {
+                Action::Forward(f) => {
+                    assert_eq!(
+                        f,
+                        serde_json::from_str::<Value>(frame).expect("frame parses")
+                    );
+                }
+                other => panic!("expected forward for {frame}, got {other:?}"),
+            }
+        }
+        // A notification-shaped tasks frame is still a
+        // notification: dropped, as every notification is.
+        assert_eq!(
+            classify_str("{\"jsonrpc\":\"2.0\",\"method\":\"tasks/get\",\"params\":{}}"),
+            Action::Drop
+        );
     }
 
     #[test]

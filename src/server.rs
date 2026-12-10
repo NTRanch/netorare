@@ -19,6 +19,18 @@
 //! (see `app.rs`). Its text result is unchanged — the App is
 //! an enhancement, never the only path to the census.
 //!
+//! The MCP Tasks surface (SEP-2663) rides it too: the
+//! capabilities advertise `io.modelcontextprotocol/tasks`,
+//! and a client that declares the extension may call the
+//! three run tools (`finetune_run`, `lora_train`,
+//! `abliteration_run`) as durable tasks — the call returns
+//! a task handle, a worker thread runs the ordinary
+//! dispatch, and the terminal state carries the run's real
+//! result (see `tasks.rs`). The task is a handle over the
+//! same job the engine runs: the run record it lands is
+//! the record `job_show` reads. Unnegotiated clients keep
+//! the synchronous surface, byte for byte.
+//!
 //! Failure taxonomy (fleet-wide): params failures
 //! return as protocol errors (`-32602`); domain
 //! failures — refusals, missing state — return as
@@ -28,17 +40,26 @@
 use std::borrow::Cow;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ExtensionCapabilities,
-    Implementation, InitializeResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
-    ProtocolVersion, ReadResourceRequestParams, ReadResourceResult, ResourceContents,
-    ServerCapabilities, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ContentBlock,
+    CreateTaskResult, GetTaskParams, GetTaskResult, Implementation, InitializeResult,
+    ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+    ReadResourceRequestParams, ReadResourceResult, ResourceContents, ServerCapabilities,
+    TaskPayload, Tool, UpdateTaskParams,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::{Value, json};
 
 use crate::app;
+use crate::tasks::{TASKS_MAX, TaskCall, TaskStore, TaskStoreFull};
 use crate::tools;
+
+/// JSON-RPC invalid-params, the protocol error code the
+/// synchronous surface raises for a params failure — and
+/// therefore the code a task's `failed` payload carries
+/// when the failure is a params failure (see
+/// [`dispatch_to_task_payload`]).
+const INVALID_PARAMS: i32 = -32602;
 
 const INSTRUCTIONS: &str = "Netorare — the NTRanch NSFW fleet's model-alignment server, \
     twilight's NSFW sibling. It aligns the fleet's model-modification work — abliteration, \
@@ -54,7 +75,11 @@ const INSTRUCTIONS: &str = "Netorare — the NTRanch NSFW fleet's model-alignmen
     registration (gguf-radar / the estate model-gate, fail-closed), and a job \
     declaring no gates registers its outputs UNGATED, never serving-eligible. \
     job_list, job_show, artefact_registry, and artefact_verify read the run \
-    records and provenance chains back. The GGUF \
+    records and provenance chains back. A client that declares the Tasks \
+    extension (io.modelcontextprotocol/tasks) may call the three run tools as \
+    durable tasks instead: the call returns a task handle, the job runs through \
+    the same engine, tasks/get polls it to a terminal state carrying the run \
+    record, and tasks/cancel cancels cooperatively. The GGUF \
     intake gate binds every artefact: gguf-radar scan before first load, the 2026-11 \
     poisoned repos hard-excluded by name. Runs are primo-local only. Rose serves; \
     Netorare aligns. NSFW-side only: nothing here crosses to the SFW side.";
@@ -176,15 +201,144 @@ fn tool_definitions() -> Vec<Tool> {
 
 use std::sync::Arc;
 
-/// The server handler. Stateless in v0: the census
-/// reads the filesystem per call and the plans are
-/// pure, so no session state exists to guard.
-#[derive(Default)]
-pub struct NetorareServer;
+/// The server handler. The census reads the filesystem
+/// per call and the plans are pure; the one piece of
+/// session state is the Tasks store (see `tasks.rs`),
+/// behind its own mutex.
+pub struct NetorareServer {
+    tasks: Arc<TaskStore>,
+}
+
+impl Default for NetorareServer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl NetorareServer {
     pub fn new() -> Self {
-        Self
+        Self {
+            tasks: Arc::new(TaskStore::new()),
+        }
+    }
+
+    /// SEP-2663 task creation for one task-capable call:
+    /// preflight the call (the run tools' spec refusals,
+    /// produced synchronously and shaped exactly as the
+    /// synchronous dispatch shapes them — a task is only
+    /// created for a call that would execute), create the
+    /// record with the working deadline derived from the
+    /// job spec, release it to a worker, and answer with
+    /// the `CreateTaskResult` seed state.
+    fn call_tool_as_task(
+        &self,
+        name: String,
+        arguments: Value,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let spec = match tools::preflight_run(&name, &arguments) {
+            Ok(spec) => spec,
+            Err(failure) if failure.is_params => {
+                return Err(ErrorData::invalid_params(failure.message, None));
+            }
+            Err(failure) => return Ok(domain_error_result(&failure).into()),
+        };
+        let task = match self.tasks.create(crate::tasks::working_deadline_ms(&spec)) {
+            Ok(task) => task,
+            Err(TaskStoreFull) => {
+                return Err(ErrorData::internal_error(
+                    format!(
+                        "netorare task store is full ({TASKS_MAX} records); \
+                         retry after a terminal task expires"
+                    ),
+                    None,
+                ));
+            }
+        };
+        let task_id = task.task_id.clone();
+        self.spawn_task_worker(
+            task_id,
+            TaskCall {
+                name,
+                args: arguments,
+            },
+        );
+        Ok(CallToolResponse::Task(CreateTaskResult::new(task)))
+    }
+
+    /// Execute one released task call on a worker thread:
+    /// the ordinary tool dispatch — the same `tools::dispatch`
+    /// the synchronous path runs, job engine and all — with
+    /// the outcome landed in the task store as the task's
+    /// terminal state. A plain thread, never a runtime
+    /// worker: a GPU job runs for minutes to hours and the
+    /// runtime has two workers for the whole server.
+    fn spawn_task_worker(&self, task_id: String, call: TaskCall) {
+        let store = Arc::clone(&self.tasks);
+        std::thread::spawn(move || {
+            if !store.begin_execution(&task_id) {
+                return;
+            }
+            let payload = dispatch_to_task_payload(&call.name, &call.args);
+            store.finish(&task_id, payload);
+        });
+    }
+}
+
+/// The success shape shared by the synchronous path and
+/// the task worker: the payload as pretty JSON text.
+fn success_result(payload: Value) -> CallToolResult {
+    CallToolResult::success(vec![ContentBlock::text(
+        serde_json::to_string_pretty(&payload).unwrap_or_default(),
+    )])
+}
+
+/// The domain-failure shape shared by both paths: an
+/// `isError` result carrying the stable code as compact
+/// JSON (see the module docs' taxonomy).
+fn domain_error_result(failure: &tools::Failure) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(
+        serde_json::to_string(&json!({
+            "error": {"code": failure.code, "message": failure.message}
+        }))
+        .unwrap_or_default(),
+    )])
+}
+
+/// Run one task call through the ordinary dispatch and
+/// shape its outcome as the task's terminal payload. An
+/// executed call completes with its wire result inlined —
+/// the same `CallToolResult` the synchronous call returns,
+/// `isError` envelope included. The one exception is a
+/// params failure: on the synchronous surface that is a
+/// protocol error, not a result, so here it is the task's
+/// `failed` payload carrying the same `-32602` code and
+/// message (the case is a spec refusal the engine raises
+/// after job allocation — see `tasks.rs`).
+fn dispatch_to_task_payload(name: &str, args: &Value) -> TaskPayload {
+    match tools::dispatch(name, args) {
+        Ok(payload) => result_to_task_payload(success_result(payload)),
+        Err(failure) if failure.is_params => TaskPayload::Failed {
+            error: crate::tasks::error_object(INVALID_PARAMS, &failure.message),
+        },
+        Err(failure) => result_to_task_payload(domain_error_result(&failure)),
+    }
+}
+
+/// Convert a finished call's result to its terminal task
+/// payload: the result inlined as the `completed` payload's
+/// `result` object. The `failed` payload is reserved for
+/// runs that never landed an outcome (the store's working
+/// deadline, and the params case above).
+fn result_to_task_payload(result: CallToolResult) -> TaskPayload {
+    let value = serde_json::to_value(&result).expect("a CallToolResult serializes");
+    match value {
+        Value::Object(object) => TaskPayload::Completed { result: object },
+        // Unreachable by construction (a CallToolResult always
+        // serializes to an object); -32603 is JSON-RPC internal
+        // error.
+        _ => TaskPayload::Failed {
+            error: crate::tasks::error_object(-32603, "the tool returned a non-object result"),
+        },
     }
 }
 
@@ -198,8 +352,13 @@ impl ServerHandler for NetorareServer {
         let mut capabilities = ServerCapabilities::builder()
             .enable_tools()
             .enable_resources()
+            .enable_tasks()
             .build();
-        let mut extensions = ExtensionCapabilities::new();
+        // `enable_tasks` seeds the extensions map with the
+        // Tasks key; the Apps key joins it — the map is
+        // extended, never replaced, or one advertisement
+        // would silently drop the other.
+        let mut extensions = capabilities.extensions.take().unwrap_or_default();
         extensions.insert(app::UI_EXTENSION_ID.to_string(), app::extension_settings());
         capabilities.extensions = Some(extensions);
         info.capabilities = capabilities;
@@ -269,30 +428,74 @@ impl ServerHandler for NetorareServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let name = request.name.to_string();
         let arguments = Value::Object(request.arguments.unwrap_or_default());
+        // SEP-2663: a client that negotiated the Tasks
+        // extension and calls a task-capable tool gets a
+        // task; every other call keeps the synchronous path.
+        let tasks_negotiated = context
+            .meta
+            .client_capabilities()
+            .is_some_and(|caps| caps.supports_tasks());
+        if tasks_negotiated && crate::tasks::is_task_capable(&name) {
+            return self.call_tool_as_task(name, arguments);
+        }
         let outcome = tokio::task::spawn_blocking(move || tools::dispatch(&name, &arguments)).await;
         match outcome {
-            Ok(Ok(payload)) => Ok(CallToolResult::success(vec![ContentBlock::text(
-                serde_json::to_string_pretty(&payload).unwrap_or_default(),
-            )])
-            .into()),
+            Ok(Ok(payload)) => Ok(success_result(payload).into()),
             Ok(Err(failure)) if failure.is_params => {
                 Err(ErrorData::invalid_params(failure.message, None))
             }
-            Ok(Err(failure)) => Ok(CallToolResult::error(vec![ContentBlock::text(
-                serde_json::to_string(&json!({
-                    "error": {"code": failure.code, "message": failure.message}
-                }))
-                .unwrap_or_default(),
-            )])
-            .into()),
+            Ok(Err(failure)) => Ok(domain_error_result(&failure).into()),
             Err(join) => Err(ErrorData::internal_error(
                 format!("tool task failed: {join}"),
                 None,
             )),
         }
+    }
+
+    /// SEP-2663 `tasks/get`: the task's current state; an
+    /// unknown (or TTL-swept) id refuses as invalid params.
+    async fn get_task(
+        &self,
+        request: GetTaskParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetTaskResult, ErrorData> {
+        match self.tasks.snapshot(&request.task_id) {
+            Some(detailed) => Ok(GetTaskResult::new(detailed)),
+            None => Err(ErrorData::invalid_params(
+                format!("unknown task: {}", request.task_id),
+                None,
+            )),
+        }
+    }
+
+    /// SEP-2663 `tasks/update`: no netorare task ever awaits
+    /// input (the job's gates are declared in its spec and
+    /// evaluated by the engine inside the run — see
+    /// [`crate::tasks`]), so this always refuses, naming the
+    /// task's actual state.
+    async fn update_task(
+        &self,
+        request: UpdateTaskParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        self.tasks
+            .update(&request.task_id)
+            .map_err(|message| ErrorData::invalid_params(message, None))
+    }
+
+    /// SEP-2663 `tasks/cancel`: cooperative cancellation
+    /// (see [`crate::tasks::TaskStore::cancel`]).
+    async fn cancel_task(
+        &self,
+        request: CancelTaskParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        self.tasks
+            .cancel(&request.task_id)
+            .map_err(|message| ErrorData::invalid_params(message, None))
     }
 }

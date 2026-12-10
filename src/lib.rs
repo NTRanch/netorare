@@ -8,7 +8,9 @@
 //! [`device`] (GPU discipline), [`jobs`] (the job
 //! engine, adapters, gates, and the artefact registry),
 //! [`abliteration`] (the abliteration track), and
-//! [`exec`] (bounded subprocess execution).
+//! [`exec`] (bounded subprocess execution). The Tasks
+//! surface (SEP-2663) lives in [`tasks`]: the three run
+//! tools as durable task handles over the same jobs.
 
 pub mod abliteration;
 pub mod app;
@@ -20,6 +22,7 @@ pub mod guard;
 pub mod ingest;
 pub mod jobs;
 pub mod server;
+pub mod tasks;
 pub mod tools;
 pub mod tui;
 

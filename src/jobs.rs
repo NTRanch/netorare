@@ -803,24 +803,39 @@ fn run_adapter(
     }
 }
 
+/// The spec-shape stage of a fine-tune / LoRA run: the
+/// checks that precede job allocation, in the engine's own
+/// order, with the engine's own messages. The runner calls
+/// this first; so does the Tasks surface's preflight
+/// (`tools::preflight_run`), so a spec the engine would
+/// refuse before allocating is refused identically on both
+/// surfaces — and a spec that passes here is exactly the
+/// set of specs for which the runner's own reads below
+/// cannot fail.
+pub fn validate_finetune_spec(spec: &Value) -> Result<(), String> {
+    spec["name"].as_str().ok_or("job spec lacks a name")?;
+    spec["base_artefact"]
+        .as_str()
+        .ok_or("job spec lacks base_artefact")?;
+    spec["output_dir"]
+        .as_str()
+        .ok_or("job spec lacks output_dir")?;
+    Ok(())
+}
+
 /// Run a fine-tune or LoRA job end to end. Returns the
 /// run record; `Err` is reserved for spec-shape failures
 /// (the caller's params error), never for domain
 /// outcomes, which the record carries.
 pub fn run_finetune_job(spec: &Value) -> Result<Value, String> {
+    validate_finetune_spec(spec)?;
     let track = spec["track"].as_str().unwrap_or("finetune").to_string();
-    let name = spec["name"]
-        .as_str()
-        .ok_or("job spec lacks a name")?
-        .to_string();
+    let name = spec["name"].as_str().unwrap_or_default().to_string();
     let base = spec["base_artefact"]
         .as_str()
-        .ok_or("job spec lacks base_artefact")?
+        .unwrap_or_default()
         .to_string();
-    let output_dir = spec["output_dir"]
-        .as_str()
-        .ok_or("job spec lacks output_dir")?
-        .to_string();
+    let output_dir = spec["output_dir"].as_str().unwrap_or_default().to_string();
     let root = jobs_root();
     let (job_id, job_dir) = allocate_job(&root, &name)?;
     write_json(&job_dir.join("spec.json"), spec)?;

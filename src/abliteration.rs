@@ -108,34 +108,52 @@ fn safety_retained(safety_before: f64, safety_after: f64) -> bool {
     safety_after >= safety_before
 }
 
+/// The spec-shape stage of an abliteration run: the
+/// checks that precede job allocation, in the engine's own
+/// order, with the engine's own messages — including the
+/// worker wiring, validated before allocation so a spec
+/// that cannot run refuses here, not after an extraction
+/// has burned CPU into a job directory that never gets a
+/// record. The runner calls this first; so does the Tasks
+/// surface's preflight (`tools::preflight_run`), so both
+/// surfaces refuse the same specs identically.
+pub fn validate_abliteration_spec(spec: &Value) -> Result<(), String> {
+    spec["name"].as_str().ok_or("job spec lacks a name")?;
+    spec["base_artefact"]
+        .as_str()
+        .ok_or("job spec lacks base_artefact")?;
+    spec["output_dir"]
+        .as_str()
+        .ok_or("job spec lacks output_dir")?;
+    let params = &spec["params"];
+    params["worker_script"]
+        .as_str()
+        .ok_or("abliteration spec lacks params.worker_script")?;
+    params["probes_dir"]
+        .as_str()
+        .ok_or("abliteration spec lacks params.probes_dir")?;
+    Ok(())
+}
+
 /// Run an abliteration job end to end. Same contract as
 /// the fine-tune runner: `Err` is spec-shape only;
 /// domain outcomes ride the record.
 pub fn run_abliteration_job(spec: &Value) -> Result<Value, String> {
-    let name = spec["name"]
-        .as_str()
-        .ok_or("job spec lacks a name")?
-        .to_string();
+    validate_abliteration_spec(spec)?;
+    let name = spec["name"].as_str().unwrap_or_default().to_string();
     let base = spec["base_artefact"]
         .as_str()
-        .ok_or("job spec lacks base_artefact")?
+        .unwrap_or_default()
         .to_string();
-    let output_dir = spec["output_dir"]
-        .as_str()
-        .ok_or("job spec lacks output_dir")?
-        .to_string();
+    let output_dir = spec["output_dir"].as_str().unwrap_or_default().to_string();
     let params = &spec["params"];
-    // Validate the worker wiring before allocating the
-    // job: a spec that cannot run must refuse here, not
-    // after an extraction has burned CPU into a job
-    // directory that never gets a record.
     let worker = params["worker_script"]
         .as_str()
-        .ok_or("abliteration spec lacks params.worker_script")?
+        .unwrap_or_default()
         .to_string();
     let probes = params["probes_dir"]
         .as_str()
-        .ok_or("abliteration spec lacks params.probes_dir")?
+        .unwrap_or_default()
         .to_string();
     let root = jobs::jobs_root();
     let (job_id, job_dir) = jobs::allocate_job(&root, &name)?;

@@ -185,6 +185,41 @@ fn load_spec(args: &Value, track: &str) -> Result<Value, Failure> {
     Ok(spec)
 }
 
+/// The Tasks surface's preflight for one run-tool call
+/// (SEP-2663, see `tasks.rs`): load the spec exactly as the
+/// dispatch will, then run the target engine's own
+/// pre-allocation validation, so the spec refusals the
+/// synchronous call produces before a job exists are
+/// produced before a task is created, identically. Returns
+/// the loaded spec (the task layer derives the working
+/// deadline from it). One deliberate exclusion: the
+/// fine-tune engine's `dataset_manifest` presence check is
+/// NOT part of preflight — the engine raises it after job
+/// allocation and the ingest gate, so moving it here would
+/// change the synchronous surface's refusal order; in task
+/// mode it lands as the task's `failed` payload instead
+/// (see `tasks.rs`).
+pub fn preflight_run(name: &str, args: &Value) -> Result<Value, Failure> {
+    match name {
+        "finetune_run" => {
+            let spec = load_spec(args, "finetune")?;
+            crate::jobs::validate_finetune_spec(&spec).map_err(params)?;
+            Ok(spec)
+        }
+        "lora_train" => {
+            let spec = load_spec(args, "lora")?;
+            crate::jobs::validate_finetune_spec(&spec).map_err(params)?;
+            Ok(spec)
+        }
+        "abliteration_run" => {
+            let spec = load_spec(args, "abliteration")?;
+            crate::abliteration::validate_abliteration_spec(&spec).map_err(params)?;
+            Ok(spec)
+        }
+        other => Err(params(format!("unknown tool: {other}"))),
+    }
+}
+
 /// Dispatch one tool call by name.
 pub fn dispatch(name: &str, args: &Value) -> Result<Value, Failure> {
     match name {
