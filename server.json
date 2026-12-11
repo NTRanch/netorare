@@ -13,8 +13,8 @@
       },
       "io.github.NTRanch/netorare/generated-from": {
         "date": "2026-12-10",
-        "generator": "bespoke 0.2.0",
-        "sourceCommit": "be54d2a"
+        "generator": "bespoke 0.4.0",
+        "sourceCommit": "d2d510b"
       }
     }
   },
