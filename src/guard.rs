@@ -22,8 +22,9 @@
 //! - unknown methods → `-32601`, answered here so the message text
 //!   matches the baseline exactly; only `server/discover`,
 //!   `tools/list`, `resources/list`, shape-validated
-//!   `tools/call` / `resources/read`, and the SEP-2663
-//!   `tasks/get` / `tasks/update` / `tasks/cancel` frames
+//!   `tools/call` / `resources/read`, the SEP-2663
+//!   `tasks/get` / `tasks/update` / `tasks/cancel` frames,
+//!   and the SEP-3415 `events/list` / `events/poll` frames
 //!   are forwarded to the SDK
 //! - `ping` carrying the modern era's `_meta` fields → answered
 //!   here with an empty result: ping is a stateless liveness
@@ -196,6 +197,14 @@ fn classify(line: &[u8]) -> Action {
         // it, every tasks/* frame dies here as method not
         // found.)
         "tasks/get" | "tasks/update" | "tasks/cancel" => Action::Forward(value),
+        // SEP-3415 poll mode rides verbatim the same way:
+        // the Events surface lives in the handler, which
+        // owns negotiation (a client that did not declare
+        // the extension is refused there). The push modes
+        // (`events/subscribe` / `events/stream`) get no
+        // arm: they fall to the default below and are
+        // refused -32601 here, at the door.
+        "events/list" | "events/poll" => Action::Forward(value),
         "tools/call" => match validate_call(object) {
             Ok(()) => Action::Forward(value),
             Err(message) => Action::Respond(error_frame(id, INVALID_PARAMS, &message)),
@@ -585,6 +594,47 @@ mod tests {
         // notification: dropped, as every notification is.
         assert_eq!(
             classify_str("{\"jsonrpc\":\"2.0\",\"method\":\"tasks/get\",\"params\":{}}"),
+            Action::Drop
+        );
+    }
+
+    #[test]
+    fn events_frames_forward_verbatim_and_push_modes_refuse() {
+        // SEP-3415: poll-mode requests ride to the SDK
+        // untouched, like the tasks frames; the handler
+        // owns the extension's negotiation and errors.
+        for frame in [
+            "{\"id\":1,\"method\":\"events/list\",\"params\":{}}",
+            "{\"id\":2,\"method\":\"events/poll\",\"params\":{\"name\":\"tasks.task.created\",\"cursor\":null}}",
+        ] {
+            match classify_str(frame) {
+                Action::Forward(f) => {
+                    assert_eq!(
+                        f,
+                        serde_json::from_str::<Value>(frame).expect("frame parses")
+                    );
+                }
+                other => panic!("expected forward for {frame}, got {other:?}"),
+            }
+        }
+        // Push modes are refused at the door: no arm, so
+        // the default answers -32601 method not found.
+        for frame in [
+            "{\"id\":3,\"method\":\"events/subscribe\",\"params\":{}}",
+            "{\"id\":4,\"method\":\"events/stream\",\"params\":{}}",
+        ] {
+            match classify_str(frame) {
+                Action::Respond(f) => {
+                    assert_eq!(f["error"]["code"], -32601);
+                    assert_eq!(f["error"]["message"], "method not found");
+                }
+                other => panic!("expected respond for {frame}, got {other:?}"),
+            }
+        }
+        // A notification-shaped events frame is dropped,
+        // as every notification is.
+        assert_eq!(
+            classify_str("{\"jsonrpc\":\"2.0\",\"method\":\"events/poll\",\"params\":{}}"),
             Action::Drop
         );
     }

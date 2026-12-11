@@ -31,6 +31,17 @@
 //! the record `job_show` reads. Unnegotiated clients keep
 //! the synchronous surface, byte for byte.
 //!
+//! The MCP Events surface (SEP-3415, poll mode) rides
+//! alongside: the capabilities advertise
+//! `io.modelcontextprotocol/events`, and a client that
+//! declares it may read the task lifecycle — created,
+//! completed, failed, cancelled, and the auxiliary
+//! cancel-requested — through `events/list` and
+//! `events/poll` over a durable, cursor-resumable log
+//! (see `events.rs`). Push modes are refused
+//! method-not-found, and so is any `events/*` call from
+//! a client that did not declare the extension.
+//!
 //! Failure taxonomy (fleet-wide): params failures
 //! return as protocol errors (`-32602`); domain
 //! failures — refusals, missing state — return as
@@ -41,16 +52,17 @@ use std::borrow::Cow;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ContentBlock,
-    CreateTaskResult, GetTaskParams, GetTaskResult, Implementation, InitializeResult,
-    ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
-    ReadResourceRequestParams, ReadResourceResult, ResourceContents, ServerCapabilities,
-    TaskPayload, Tool, UpdateTaskParams,
+    CreateTaskResult, CustomRequest, CustomResult, ErrorCode, GetTaskParams, GetTaskResult,
+    Implementation, InitializeResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+    ProtocolVersion, ReadResourceRequestParams, ReadResourceResult, ResourceContents,
+    ServerCapabilities, TaskPayload, Tool, UpdateTaskParams,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::{Value, json};
 
 use crate::app;
+use crate::events::{self, EventLog};
 use crate::tasks::{TASKS_MAX, TaskCall, TaskStore, TaskStoreFull};
 use crate::tools;
 
@@ -79,7 +91,12 @@ const INSTRUCTIONS: &str = "Netorare — the NTRanch NSFW fleet's model-alignmen
     extension (io.modelcontextprotocol/tasks) may call the three run tools as \
     durable tasks instead: the call returns a task handle, the job runs through \
     the same engine, tasks/get polls it to a terminal state carrying the run \
-    record, and tasks/cancel cancels cooperatively. The GGUF \
+    record, and tasks/cancel cancels cooperatively. A client that declares the \
+    Events extension (io.modelcontextprotocol/events) may also poll that \
+    lifecycle — tasks.task.created, tasks.task.completed, tasks.task.failed \
+    (with its reason), tasks.task.cancelled, and the auxiliary \
+    tasks.task.cancel_requested — via events/list and events/poll over a \
+    durable, cursor-resumable log (poll mode only; push modes are refused). The GGUF \
     intake gate binds every artefact: gguf-radar scan before first load, the 2026-11 \
     poisoned repos hard-excluded by name. Runs are primo-local only. Rose serves; \
     Netorare aligns. NSFW-side only: nothing here crosses to the SFW side.";
@@ -202,11 +219,13 @@ fn tool_definitions() -> Vec<Tool> {
 use std::sync::Arc;
 
 /// The server handler. The census reads the filesystem
-/// per call and the plans are pure; the one piece of
-/// session state is the Tasks store (see `tasks.rs`),
-/// behind its own mutex.
+/// per call and the plans are pure; the session state is
+/// the Tasks store (see `tasks.rs`) and the Events log
+/// it appends to (see `events.rs`), each behind its own
+/// mutex.
 pub struct NetorareServer {
     tasks: Arc<TaskStore>,
+    events: Arc<EventLog>,
 }
 
 impl Default for NetorareServer {
@@ -217,8 +236,10 @@ impl Default for NetorareServer {
 
 impl NetorareServer {
     pub fn new() -> Self {
+        let events = Arc::new(EventLog::open_default());
         Self {
-            tasks: Arc::new(TaskStore::new()),
+            tasks: Arc::new(TaskStore::with_event_log(Arc::clone(&events))),
+            events,
         }
     }
 
@@ -242,7 +263,10 @@ impl NetorareServer {
             }
             Err(failure) => return Ok(domain_error_result(&failure).into()),
         };
-        let task = match self.tasks.create(crate::tasks::working_deadline_ms(&spec)) {
+        let task = match self
+            .tasks
+            .create(&name, crate::tasks::working_deadline_ms(&spec))
+        {
             Ok(task) => task,
             Err(TaskStoreFull) => {
                 return Err(ErrorData::internal_error(
@@ -355,11 +379,20 @@ impl ServerHandler for NetorareServer {
             .enable_tasks()
             .build();
         // `enable_tasks` seeds the extensions map with the
-        // Tasks key; the Apps key joins it — the map is
-        // extended, never replaced, or one advertisement
-        // would silently drop the other.
+        // Tasks key; the Apps and Events keys join it — the
+        // map is extended, never replaced, or one
+        // advertisement would silently drop another. The
+        // Events settings name the one delivery mode the
+        // rider serves: poll.
         let mut extensions = capabilities.extensions.take().unwrap_or_default();
         extensions.insert(app::UI_EXTENSION_ID.to_string(), app::extension_settings());
+        extensions.insert(
+            events::EXTENSION_ID.to_string(),
+            json!({"delivery": ["poll"]})
+                .as_object()
+                .expect("a literal object")
+                .clone(),
+        );
         capabilities.extensions = Some(extensions);
         info.capabilities = capabilities;
         info.server_info = server_info;
@@ -453,6 +486,47 @@ impl ServerHandler for NetorareServer {
                 format!("tool task failed: {join}"),
                 None,
             )),
+        }
+    }
+
+    /// SEP-3415 Events: the extension's methods arrive as
+    /// custom requests (rmcp has no typed shape for them).
+    /// Poll mode only — `events/subscribe` and
+    /// `events/stream` fall to the same method-not-found
+    /// as any unknown method, which is the spec's fallback
+    /// for modes a server does not offer. Negotiation is
+    /// enforced here: the guard forwards `events/*`
+    /// frames verbatim (the tasks arm's pattern), so a
+    /// client that did not declare the extension is
+    /// refused method-not-found by this check, exactly as
+    /// an unnegotiated `tools/call` never reaches the
+    /// task path.
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        let method = request.method.clone();
+        match method.as_str() {
+            "events/list" | "events/poll" => {
+                let declared = context
+                    .meta
+                    .client_capabilities()
+                    .is_some_and(|caps| events::client_declares(&caps));
+                if !declared {
+                    return Err(ErrorData::new(ErrorCode::METHOD_NOT_FOUND, method, None));
+                }
+                let params = request.params.unwrap_or(Value::Null);
+                let outcome = if method == "events/list" {
+                    events::list(&self.events, &params)
+                } else {
+                    events::poll(&self.events, &params)
+                };
+                outcome
+                    .map(CustomResult::new)
+                    .map_err(|e| ErrorData::new(ErrorCode(e.code), e.message, e.data))
+            }
+            _ => Err(ErrorData::new(ErrorCode::METHOD_NOT_FOUND, method, None)),
         }
     }
 

@@ -27,7 +27,7 @@
       "transport": {
         "type": "stdio"
       },
-      "version": "0.6.0"
+      "version": "0.7.0"
     }
   ],
   "repository": {
@@ -35,6 +35,6 @@
     "url": "https://github.com/NTRanch/netorare"
   },
   "title": "Netorare",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "websiteUrl": "https://github.com/NTRanch/netorare"
 }

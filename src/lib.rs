@@ -11,12 +11,17 @@
 //! [`exec`] (bounded subprocess execution). The Tasks
 //! surface (SEP-2663) lives in [`tasks`]: the three run
 //! tools as durable task handles over the same jobs.
+//! The Events surface (SEP-3415, poll mode) lives in
+//! [`events`]: the task lifecycle as a durable,
+//! cursor-resumable event stream, generated at the
+//! task store's choke points.
 
 pub mod abliteration;
 pub mod app;
 pub mod census;
 pub mod dataset;
 pub mod device;
+pub mod events;
 pub mod exec;
 pub mod guard;
 pub mod ingest;

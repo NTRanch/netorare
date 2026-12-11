@@ -89,14 +89,30 @@
 //! capped. Fathom's flat 4 h would falsely fail a
 //! legitimate max-length job here (the adapter alone may
 //! run 24 h).
+//!
+//! The Events rider ([`crate::events`], SEP-3415) reads
+//! this store's lifecycle: when the store carries an
+//! event log (the served surface wires one), every
+//! mutation path here — creation, `finish`, the
+//! pre-dispatch cancel landing, the deadline sweep, and
+//! the `cancel_requested` flag — appends its event at
+//! the moment it makes the change. The store's paths
+//! are the rider's only generation points; nothing in
+//! the engine or the run tools is instrumented.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rmcp::model::{DetailedTask, JsonObject, Task, TaskPayload, TaskStatus};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+
+use crate::events::{
+    EventLog, REASON_DEADLINE, REASON_ENGINE, REASON_REFUSAL, TASK_CANCEL_REQUESTED,
+    TASK_CANCELLED, TASK_COMPLETED, TASK_CREATED, TASK_FAILED,
+};
 
 /// The task-capable tools: the three run tools (see the
 /// module docs for the rule). Alphabetical; membership is
@@ -213,6 +229,12 @@ pub const WORKING_DEADLINE_MESSAGE: &str = "task working deadline exceeded: \
 /// failure object carries.
 const INTERNAL_ERROR: i32 = -32603;
 
+/// JSON-RPC invalid-params, the code a post-allocation
+/// spec refusal carries as a task's `failed` payload (see
+/// `server::dispatch_to_task_payload`) — the marker the
+/// Events rider classifies as a `refusal` failure.
+const INVALID_PARAMS: i32 = -32602;
+
 /// Source of store serials; each store's task ids embed its
 /// serial, so an id issued by one store is unknown to every
 /// other (the fleet task stores' pattern).
@@ -234,6 +256,10 @@ pub struct TaskCall {
 struct TaskRecord {
     /// Current status payload (its `status()` is the task status).
     payload: TaskPayload,
+    /// The run tool this task fronts (the Events rider's
+    /// `tool` datum; the store is the only place that
+    /// knows it once the call is released to a worker).
+    tool: String,
     /// ISO 8601 creation timestamp (wire).
     created_at: String,
     /// ISO 8601 last-transition timestamp (wire).
@@ -327,6 +353,15 @@ impl TaskRecord {
 pub struct TaskStore {
     inner: Mutex<StoreInner>,
     serial: u64,
+    /// The Events rider's log, when the store fronts a
+    /// served surface (the server wires it; bare stores
+    /// in tests carry none and emit nothing). Every
+    /// status change the store makes appends its event
+    /// here — the store's mutation paths are the rider's
+    /// generation choke points (see [`crate::events`]).
+    /// Lock ordering: this store's lock is taken before
+    /// the log's, never the reverse.
+    events: Option<Arc<EventLog>>,
 }
 
 struct StoreInner {
@@ -343,6 +378,36 @@ impl TaskStore {
                 next: 1,
             }),
             serial: STORE_SERIAL_NEXT.fetch_add(1, Ordering::Relaxed),
+            events: None,
+        }
+    }
+
+    /// A new, empty store appending lifecycle events to
+    /// `events` (the served surface's shape — see
+    /// [`crate::events`]).
+    pub fn with_event_log(events: Arc<EventLog>) -> TaskStore {
+        TaskStore {
+            events: Some(events),
+            ..TaskStore::new()
+        }
+    }
+
+    /// Append one lifecycle event to the rider's log, if
+    /// this store carries one.
+    fn emit(&self, name: &str, data: Value) {
+        if let Some(log) = &self.events {
+            log.append(name, data);
+        }
+    }
+
+    /// Emit the deadline-failure events for the records
+    /// `fail_overdue_working` just transitioned.
+    fn emit_deadline_failures(&self, transitioned: &[(String, String)]) {
+        for (id, tool) in transitioned {
+            self.emit(
+                TASK_FAILED,
+                json!({"taskId": id, "tool": tool, "reason": REASON_DEADLINE}),
+            );
         }
     }
 
@@ -354,10 +419,11 @@ impl TaskStore {
     ///
     /// Fails with [`TaskStoreFull`] when the store is at
     /// bound after sweeping expired records.
-    pub fn create(&self, working_deadline_ms: u64) -> Result<Task, TaskStoreFull> {
+    pub fn create(&self, tool: &str, working_deadline_ms: u64) -> Result<Task, TaskStoreFull> {
         let mut inner = self.inner.lock().expect("task store lock");
         sweep_expired(&mut inner);
-        fail_overdue_working(&mut inner);
+        let transitioned = fail_overdue_working(&mut inner);
+        self.emit_deadline_failures(&transitioned);
         if inner.records.len() >= TASKS_MAX {
             return Err(TaskStoreFull);
         }
@@ -366,6 +432,7 @@ impl TaskStore {
         let now = iso8601_utc(SystemTime::now());
         let record = TaskRecord {
             payload: TaskPayload::Working,
+            tool: tool.to_string(),
             created_at: now.clone(),
             last_updated_at: now,
             terminal_at: None,
@@ -374,7 +441,8 @@ impl TaskStore {
             working_deadline: Duration::from_millis(working_deadline_ms),
         };
         let task = record.wire_task(&id);
-        inner.records.insert(id, record);
+        inner.records.insert(id.clone(), record);
+        self.emit(TASK_CREATED, json!({"taskId": id, "tool": tool}));
         Ok(task)
     }
 
@@ -382,7 +450,8 @@ impl TaskStore {
     /// id is unknown (including swept past its TTL).
     pub fn snapshot(&self, id: &str) -> Option<DetailedTask> {
         let mut inner = self.inner.lock().expect("task store lock");
-        fail_overdue_working(&mut inner);
+        let transitioned = fail_overdue_working(&mut inner);
+        self.emit_deadline_failures(&transitioned);
         if let Some(record) = inner.records.get(id)
             && record.expired(Instant::now())
         {
@@ -403,7 +472,8 @@ impl TaskStore {
     /// refuses as unknown.
     pub fn update(&self, id: &str) -> Result<(), String> {
         let mut inner = self.inner.lock().expect("task store lock");
-        fail_overdue_working(&mut inner);
+        let transitioned = fail_overdue_working(&mut inner);
+        self.emit_deadline_failures(&transitioned);
         let Some(record) = inner.records.get(id) else {
             return Err(format!("unknown task: {id}"));
         };
@@ -419,12 +489,20 @@ impl TaskStore {
     /// task is a no-op acknowledgement.
     pub fn cancel(&self, id: &str) -> Result<(), String> {
         let mut inner = self.inner.lock().expect("task store lock");
-        fail_overdue_working(&mut inner);
+        let transitioned = fail_overdue_working(&mut inner);
+        self.emit_deadline_failures(&transitioned);
         let Some(record) = inner.records.get_mut(id) else {
             return Err(format!("unknown task: {id}"));
         };
-        if matches!(record.payload, TaskPayload::Working) {
+        // The rider's one auxiliary event: the cancel
+        // request landing on a working record. It is not
+        // a transition (the record stays `working`, its
+        // clock keeps its start), and a repeat cancel
+        // changes no fact, so it emits nothing.
+        if matches!(record.payload, TaskPayload::Working) && !record.cancel_requested {
             record.cancel_requested = true;
+            let tool = record.tool.clone();
+            self.emit(TASK_CANCEL_REQUESTED, json!({"taskId": id, "tool": tool}));
         }
         Ok(())
     }
@@ -438,11 +516,18 @@ impl TaskStore {
             return false;
         };
         if record.apply_working_deadline(Instant::now()) {
+            let tool = record.tool.clone();
+            self.emit(
+                TASK_FAILED,
+                json!({"taskId": id, "tool": tool, "reason": REASON_DEADLINE}),
+            );
             return false;
         }
         if record.cancel_requested && matches!(record.payload, TaskPayload::Working) {
             record.payload = TaskPayload::Cancelled;
             record.transition();
+            let tool = record.tool.clone();
+            self.emit(TASK_CANCELLED, json!({"taskId": id, "tool": tool}));
             return false;
         }
         true
@@ -454,11 +539,80 @@ impl TaskStore {
     /// cancellation).
     pub fn finish(&self, id: &str, payload: TaskPayload) {
         let mut inner = self.inner.lock().expect("task store lock");
-        if let Some(record) = inner.records.get_mut(id) {
+        let event = inner.records.get_mut(id).and_then(|record| {
             record.payload = payload;
             record.transition();
+            terminal_event(id, record)
+        });
+        if let Some((name, data)) = event {
+            self.emit(name, data);
         }
     }
+}
+
+/// The lifecycle event a record's freshly-landed
+/// terminal payload names, with its data. `None` for a
+/// non-terminal payload (a worker only ever lands
+/// terminal states; anything else is not an event).
+fn terminal_event(id: &str, record: &TaskRecord) -> Option<(&'static str, Value)> {
+    match &record.payload {
+        TaskPayload::Completed { result } => {
+            let mut data = json!({"taskId": id, "tool": record.tool});
+            if let Some(job_id) = completed_job_id(result) {
+                data["jobId"] = Value::String(job_id);
+            }
+            Some((TASK_COMPLETED, data))
+        }
+        TaskPayload::Failed { error } => Some((
+            TASK_FAILED,
+            json!({
+                "taskId": id,
+                "tool": record.tool,
+                "reason": failed_reason(error),
+            }),
+        )),
+        TaskPayload::Cancelled => {
+            Some((TASK_CANCELLED, json!({"taskId": id, "tool": record.tool})))
+        }
+        _ => None,
+    }
+}
+
+/// The `job_id` inside a completed payload's inlined
+/// result: the run record rides as the result's first
+/// text content (see `server::result_to_task_payload`),
+/// and the record carries its own id. A result that is
+/// not a run record (a domain-failure envelope) has no
+/// job id to name.
+fn completed_job_id(result: &JsonObject) -> Option<String> {
+    let text = result
+        .get("content")?
+        .as_array()?
+        .first()?
+        .get("text")?
+        .as_str()?;
+    let record: Value = serde_json::from_str(text).ok()?;
+    record.get("job_id")?.as_str().map(str::to_owned)
+}
+
+/// Classify a `failed` payload's source for the rider's
+/// `reason` datum, from the failure object the surface
+/// itself produced: the deadline failure carries its
+/// typed message; a post-allocation spec refusal
+/// carries the params code; anything else is the
+/// engine's own failure.
+fn failed_reason(error: &JsonObject) -> &'static str {
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if message == WORKING_DEADLINE_MESSAGE {
+        return REASON_DEADLINE;
+    }
+    if error.get("code").and_then(Value::as_i64) == Some(i64::from(INVALID_PARAMS)) {
+        return REASON_REFUSAL;
+    }
+    REASON_ENGINE
 }
 
 impl Default for TaskStore {
@@ -483,12 +637,18 @@ fn sweep_expired(inner: &mut StoreInner) {
 /// thread, so a wedged task transitions the next time any
 /// call touches the store — and a polling client therefore
 /// always observes the terminal truth rather than `working`
-/// forever.
-fn fail_overdue_working(inner: &mut StoreInner) {
+/// forever. Returns the (id, tool) pairs that
+/// transitioned, so the caller can emit their
+/// deadline-failure events.
+fn fail_overdue_working(inner: &mut StoreInner) -> Vec<(String, String)> {
     let now = Instant::now();
-    for record in inner.records.values_mut() {
-        record.apply_working_deadline(now);
+    let mut transitioned = Vec::new();
+    for (id, record) in inner.records.iter_mut() {
+        if record.apply_working_deadline(now) {
+            transitioned.push((id.clone(), record.tool.clone()));
+        }
     }
+    transitioned
 }
 
 /// The wire name of a task status (the extension's snake_case).
@@ -654,7 +814,7 @@ mod tests {
     #[test]
     fn working_task_lifecycle() {
         let store = TaskStore::new();
-        let task = store.create(60_000).expect("create");
+        let task = store.create("finetune_run", 60_000).expect("create");
         assert_eq!(task.status, TaskStatus::Working);
         assert_eq!(task.ttl_ms, Some(TASK_TTL_MS));
         assert_eq!(task.poll_interval_ms, Some(TASK_POLL_INTERVAL_MS));
@@ -685,7 +845,7 @@ mod tests {
     #[test]
     fn working_task_past_deadline_fails_with_outcome_unknown() {
         let store = TaskStore::new();
-        let task = store.create(60_000).expect("create");
+        let task = store.create("finetune_run", 60_000).expect("create");
         age_working_past_deadline(&store, &task.task_id, 60_000);
         let snapshot = store.snapshot(&task.task_id).expect("snapshot");
         assert_eq!(snapshot.status(), TaskStatus::Failed);
@@ -711,8 +871,10 @@ mod tests {
         // ages out on its own clock while a long-deadline
         // record of the same age keeps working.
         let store = TaskStore::new();
-        let short = store.create(60_000).expect("create short");
-        let long = store.create(WORKING_DEADLINE_CAP_MS).expect("create long");
+        let short = store.create("finetune_run", 60_000).expect("create short");
+        let long = store
+            .create("finetune_run", WORKING_DEADLINE_CAP_MS)
+            .expect("create long");
         age_working_past_deadline(&store, &short.task_id, 60_000);
         age_working_past_deadline(&store, &long.task_id, 60_000);
         let snapshot = store.snapshot(&short.task_id).expect("snapshot");
@@ -724,9 +886,9 @@ mod tests {
     #[test]
     fn create_applies_the_deadline_to_wedged_records() {
         let store = TaskStore::new();
-        let wedged = store.create(60_000).expect("create");
+        let wedged = store.create("finetune_run", 60_000).expect("create");
         age_working_past_deadline(&store, &wedged.task_id, 60_000);
-        let _second = store.create(60_000).expect("create");
+        let _second = store.create("finetune_run", 60_000).expect("create");
         let snapshot = store.snapshot(&wedged.task_id).expect("snapshot");
         assert_eq!(snapshot.status(), TaskStatus::Failed);
     }
@@ -734,7 +896,7 @@ mod tests {
     #[test]
     fn cancel_working_task_stops_its_worker_before_dispatch() {
         let store = TaskStore::new();
-        let task = store.create(60_000).expect("create");
+        let task = store.create("finetune_run", 60_000).expect("create");
         store.cancel(&task.task_id).expect("cancel");
         assert!(!store.begin_execution(&task.task_id));
         let snapshot = store.snapshot(&task.task_id).expect("snapshot");
@@ -744,7 +906,7 @@ mod tests {
     #[test]
     fn cancel_terminal_task_is_a_noop_ack() {
         let store = TaskStore::new();
-        let task = store.create(60_000).expect("create");
+        let task = store.create("finetune_run", 60_000).expect("create");
         store.finish(&task.task_id, TaskPayload::Cancelled);
         store.cancel(&task.task_id).expect("cancel");
         let snapshot = store.snapshot(&task.task_id).expect("snapshot");
@@ -761,7 +923,7 @@ mod tests {
         assert!(store.cancel("task-nope-1").is_err());
         // A working task is not awaiting input: netorare
         // tasks never are (the job's gates ride in its spec).
-        let task = store.create(60_000).expect("create");
+        let task = store.create("finetune_run", 60_000).expect("create");
         let refusal = store.update(&task.task_id).unwrap_err();
         assert!(
             refusal.contains("is not awaiting input (status: working)"),
@@ -770,16 +932,108 @@ mod tests {
     }
 
     #[test]
+    fn lifecycle_emits_events_at_the_choke_points() {
+        let dir =
+            std::env::temp_dir().join(format!("netorare-tasks-events-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let log = Arc::new(EventLog::open(dir.clone()));
+        let store = TaskStore::with_event_log(Arc::clone(&log));
+        let poll = |name: &str| {
+            crate::events::poll(&log, &json!({"name": name, "cursor": "ntev1:0"})).expect("poll")
+        };
+
+        // created + completed, the job id extracted from
+        // the inlined run record.
+        let first = store.create("finetune_run", 60_000).expect("create");
+        let record_text =
+            serde_json::to_string(&json!({"job_id": "job-7", "status": "registered"}))
+                .expect("record text");
+        let mut result = Map::new();
+        result.insert(
+            "content".to_string(),
+            json!([{"type": "text", "text": record_text}]),
+        );
+        result.insert("isError".to_string(), json!(false));
+        store.finish(&first.task_id, TaskPayload::Completed { result });
+
+        // cancel_requested (auxiliary, once) then the
+        // pre-dispatch cancelled landing.
+        let second = store.create("lora_train", 60_000).expect("create");
+        store.cancel(&second.task_id).expect("cancel");
+        store.cancel(&second.task_id).expect("repeat cancel");
+        assert!(!store.begin_execution(&second.task_id));
+
+        // The deadline sweep fails a wedged record.
+        let third = store.create("abliteration_run", 60_000).expect("create");
+        age_working_past_deadline(&store, &third.task_id, 60_000);
+        let _ = store.snapshot(&third.task_id);
+
+        // Post-allocation refusal and engine failure land
+        // through finish, classified by their payloads.
+        let fourth = store.create("finetune_run", 60_000).expect("create");
+        store.finish(
+            &fourth.task_id,
+            TaskPayload::Failed {
+                error: error_object(INVALID_PARAMS, "job spec lacks dataset_manifest"),
+            },
+        );
+        let fifth = store.create("finetune_run", 60_000).expect("create");
+        store.finish(
+            &fifth.task_id,
+            TaskPayload::Failed {
+                error: error_object(INTERNAL_ERROR, "engine blew up"),
+            },
+        );
+
+        let created = poll(TASK_CREATED);
+        let created_events = created["events"].as_array().expect("created events");
+        assert_eq!(created_events.len(), 5);
+        assert_eq!(created_events[0]["data"]["taskId"], first.task_id);
+        assert_eq!(created_events[0]["data"]["tool"], "finetune_run");
+        assert_eq!(created_events[1]["data"]["tool"], "lora_train");
+
+        let completed = poll(TASK_COMPLETED);
+        let completed_events = completed["events"].as_array().expect("completed events");
+        assert_eq!(completed_events.len(), 1);
+        assert_eq!(completed_events[0]["data"]["taskId"], first.task_id);
+        assert_eq!(completed_events[0]["data"]["jobId"], "job-7");
+
+        // Exactly one aux event despite the repeat cancel.
+        let aux = poll(TASK_CANCEL_REQUESTED);
+        assert_eq!(aux["events"].as_array().expect("aux events").len(), 1);
+        assert_eq!(aux["events"][0]["data"]["taskId"], second.task_id);
+
+        let cancelled = poll(TASK_CANCELLED);
+        assert_eq!(cancelled["events"].as_array().expect("cancelled").len(), 1);
+        assert_eq!(cancelled["events"][0]["data"]["taskId"], second.task_id);
+
+        let failed = poll(TASK_FAILED);
+        let reasons: Vec<&str> = failed["events"]
+            .as_array()
+            .expect("failed events")
+            .iter()
+            .map(|e| e["data"]["reason"].as_str().expect("reason"))
+            .collect();
+        assert_eq!(reasons, [REASON_DEADLINE, REASON_REFUSAL, REASON_ENGINE]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn full_store_refuses_until_a_terminal_record_expires() {
         let store = TaskStore::new();
         let mut first = None;
         for _ in 0..TASKS_MAX {
-            let task = store.create(60_000).expect("create under the bound");
+            let task = store
+                .create("finetune_run", 60_000)
+                .expect("create under the bound");
             if first.is_none() {
                 first = Some(task.task_id.clone());
             }
         }
-        assert!(store.create(60_000).is_err(), "a full store refuses");
+        assert!(
+            store.create("finetune_run", 60_000).is_err(),
+            "a full store refuses"
+        );
         // Finish one record and age it past its terminal TTL:
         // the next create sweeps it and succeeds.
         let first = first.expect("a first task");
@@ -793,7 +1047,10 @@ mod tests {
                     .expect("system uptime exceeds the task TTL"),
             );
         }
-        assert!(store.create(60_000).is_ok(), "the sweep frees the bound");
+        assert!(
+            store.create("finetune_run", 60_000).is_ok(),
+            "the sweep frees the bound"
+        );
         assert!(store.snapshot(&first).is_none(), "the record is gone");
     }
 }

@@ -13,6 +13,10 @@
 //! (the terminal front desk) · `netorare --run-job
 //! <spec.json>` (run one track job by hand — the same
 //! engine the MCP run tools drive) · `netorare
+//! --events` / `netorare --events-poll <event-name>
+//! [--cursor C] [--max-events N] [--max-age-ms N]` (the
+//! Events surface by hand — the same log the MCP
+//! `events/list` / `events/poll` serve) · `netorare
 //! --version`
 
 #![forbid(unsafe_code)]
@@ -130,6 +134,75 @@ fn main() -> ExitCode {
                 }
                 Err(e) => {
                     eprintln!("netorare: job spec refused: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some("--events") => {
+            let log = netorare::events::EventLog::open_default();
+            return match netorare::events::list_cli(&log) {
+                Ok(payload) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload)
+                            .unwrap_or_else(|_| payload.to_string())
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(failure) => {
+                    eprintln!("netorare: events: {}: {}", failure.code, failure.message);
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some("--events-poll") => {
+            let Some(name) = args.get(1) else {
+                eprintln!("netorare: --events-poll needs an event name (see: netorare --events)");
+                return ExitCode::from(2);
+            };
+            let mut params = serde_json::json!({"name": name});
+            let mut rest = args.iter().skip(2);
+            while let Some(flag) = rest.next() {
+                let (key, numeric) = match flag.as_str() {
+                    "--cursor" => ("cursor", false),
+                    "--max-events" => ("maxEvents", true),
+                    "--max-age-ms" => ("maxAgeMs", true),
+                    other => {
+                        eprintln!("netorare: unknown --events-poll flag: {other}");
+                        return ExitCode::from(2);
+                    }
+                };
+                let Some(raw) = rest.next() else {
+                    eprintln!("netorare: --events-poll flag {flag} needs a value");
+                    return ExitCode::from(2);
+                };
+                if numeric {
+                    match raw.parse::<u64>() {
+                        Ok(n) => params[key] = serde_json::json!(n),
+                        Err(_) => {
+                            eprintln!("netorare: --events-poll flag {flag} needs a number");
+                            return ExitCode::from(2);
+                        }
+                    }
+                } else {
+                    params[key] = serde_json::Value::String(raw.clone());
+                }
+            }
+            let log = netorare::events::EventLog::open_default();
+            return match netorare::events::poll_cli(&log, &params) {
+                Ok(payload) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload)
+                            .unwrap_or_else(|_| payload.to_string())
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(failure) => {
+                    eprintln!(
+                        "netorare: events-poll: {}: {}",
+                        failure.code, failure.message
+                    );
                     ExitCode::FAILURE
                 }
             };

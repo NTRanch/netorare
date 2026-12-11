@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "netorare"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "crossterm",
  "gate_stack_conformance",
