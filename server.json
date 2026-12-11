@@ -12,9 +12,9 @@
         "versionNote": "Development register 0.4.0 (two-register versioning: no 1.0 claim). The gate-stack build: registration now sits behind the estate Adapter gate stack — every job output is artefact-scanned before registration (gguf-radar for GGUF; the estate model-gate for safetensors, weights-bin, and torch checkpoints; FAIL or SUSPICIOUS blocks, fail-closed), serving eligibility is computed rather than constant (a job declaring zero gates registers its outputs UNGATED, never eligible, with the reason on the entry), and the new artefact_verify tool re-checks a registered artefact's provenance chain — output hash, base pin, dataset freeze — link by link. The tracks remain live: finetune_run, lora_train, and abliteration_run execute the estate sequence (ingest gate with gguf-radar and the 2026-11 hard-excluded repos refused by name, frozen dataset manifests, GPU device discipline that waits and never preempts, trainer adapters for ai-toolkit and torch scripts, first-class gate hooks — g-ident identity, estate media-QA, gate commands). MCP Registry publication remains prepared and Owner-gated."
       },
       "io.github.NTRanch/netorare/generated-from": {
-        "date": "2026-12-10",
+        "date": "2026-12-11",
         "generator": "bespoke 0.4.0",
-        "sourceCommit": "d2d510b"
+        "sourceCommit": "8bd0e3c"
       }
     }
   },

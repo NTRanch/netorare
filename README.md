@@ -4,6 +4,8 @@
 
 # netorare
 
+<a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License: Apache 2.0"></a>
+
 **Netorare — the NTRanch NSFW fleet's model-alignment MCP server:
 your models, your gates, your fleet.** Twilight's NSFW sibling: where
 twilight is the SFW side's local-engines front desk, netorare is the
