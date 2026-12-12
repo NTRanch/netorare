@@ -53,9 +53,10 @@ use std::borrow::Cow;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ContentBlock,
     CreateTaskResult, CustomRequest, CustomResult, ErrorCode, GetTaskParams, GetTaskResult,
-    Implementation, InitializeResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
-    ProtocolVersion, ReadResourceRequestParams, ReadResourceResult, ResourceContents,
-    ServerCapabilities, TaskPayload, Tool, UpdateTaskParams,
+    Implementation, InitializeResult, ListPromptsResult, ListResourceTemplatesResult,
+    ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+    ReadResourceRequestParams, ReadResourceResult, ResourceContents, ServerCapabilities,
+    TaskPayload, Tool, ToolAnnotations, UpdateTaskParams,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
@@ -73,33 +74,23 @@ use crate::tools;
 /// [`dispatch_to_task_payload`]).
 const INVALID_PARAMS: i32 = -32602;
 
-const INSTRUCTIONS: &str = "Netorare — the NTRanch NSFW fleet's model-alignment server, \
-    twilight's NSFW sibling. It aligns the fleet's model-modification work — abliteration, \
-    fine-tuning, LoRA training and management, skills, and tool-call alignment — so one \
-    surface can work on any aspect of the NSFW fleet's models. Census and plan tools are \
-    live (fleet_census, model_census, alignment_plan, netorare_info), and so are the \
-    tracks: finetune_run, lora_train, and abliteration_run execute real jobs \
-    (a netorare-job/1 spec, inline or by spec_path) through the estate sequence — \
-    ingest gate, dataset-manifest verification, GPU device wait that never preempts, \
-    trainer adapter, declared gates (identity via the g-ident stage, the estate \
-    media-QA gate, or any gate command), and registration with full provenance \
-    behind the adapter gate stack: every output is artefact-scanned before \
-    registration (gguf-radar / the estate model-gate, fail-closed), and a job \
-    declaring no gates registers its outputs UNGATED, never serving-eligible. \
-    job_list, job_show, artefact_registry, and artefact_verify read the run \
-    records and provenance chains back. A client that declares the Tasks \
-    extension (io.modelcontextprotocol/tasks) may call the three run tools as \
-    durable tasks instead: the call returns a task handle, the job runs through \
-    the same engine, tasks/get polls it to a terminal state carrying the run \
-    record, and tasks/cancel cancels cooperatively. A client that declares the \
-    Events extension (io.modelcontextprotocol/events) may also poll that \
-    lifecycle — tasks.task.created, tasks.task.completed, tasks.task.failed \
-    (with its reason), tasks.task.cancelled, and the auxiliary \
-    tasks.task.cancel_requested — via events/list and events/poll over a \
-    durable, cursor-resumable log (poll mode only; push modes are refused). The GGUF \
-    intake gate binds every artefact: gguf-radar scan before first load, the 2026-11 \
-    poisoned repos hard-excluded by name. Runs are primo-local only. Rose serves; \
-    Netorare aligns. NSFW-side only: nothing here crosses to the SFW side.";
+const INSTRUCTIONS: &str = concat!(
+    "Align NSFW-fleet models only through netorare's gated tracks: census and plan first (model_census, alignment_plan), and never load, serve, or hand-modify a model artefact outside a gated run.
+",
+    "Netorare is the NTRanch NSFW fleet's model-alignment server: abliteration, fine-tuning, LoRA training, skills, and tool-call alignment over the fleet's local models, primo-local only. Rose serves models; netorare aligns them. NSFW-side only: nothing here crosses to the SFW side.
+",
+    "Read before you run: netorare_info for the live surface, fleet_census for the alignment map and its intake and serving laws, job_list / job_show for run records, artefact_registry / artefact_verify for provenance chains.
+",
+    "A fine-tune or LoRA run needs a dataset manifest that verifies: dataset_manifest_create to freeze one, dataset_manifest_verify before submitting. Runs take a netorare-job/1 spec, inline as spec or by spec_path (finetune_run, lora_train, abliteration_run).
+",
+    "Every run passes the estate sequence: ingest gate, dataset-manifest verification, GPU device wait that never preempts, trainer adapter, declared gates, then registration — every output artefact-scanned before registration (gguf-radar / model-gate, fail-closed). A job declaring no gates registers its outputs UNGATED, never serving-eligible.
+",
+    "The GGUF intake gate binds every artefact: gguf-radar scan before first load; the 2026-11 poisoned repos are hard-excluded by name. Presence in a census is never clearance.
+",
+    "If the task is serving a model, SFW-side work, or anything outside the five alignment areas, do not call netorare at all.
+",
+    "Read every refusal by its code and stop: a gate FAIL or SUSPICIOUS blocks registration, an unregistered artefact is NR-NOT-FOUND, and a GGUF base refuses abliteration by name — a refusal is the gate working, not an error to route around.",
+);
 
 fn s() -> Value {
     json!({"type": "string"})
@@ -107,6 +98,39 @@ fn s() -> Value {
 
 fn o() -> Value {
     json!({"type": "object"})
+}
+
+fn a() -> Value {
+    json!({"type": "array"})
+}
+
+fn i() -> Value {
+    json!({"type": "integer"})
+}
+
+fn b() -> Value {
+    json!({"type": "boolean"})
+}
+
+/// Output schema: same builder as `schema`, but the payloads
+/// are run records and registry entries whose field sets grow
+/// with the engine, so additional properties stay allowed.
+fn out_schema(props: &[(&str, Value)], required: &[&str]) -> serde_json::Map<String, Value> {
+    let mut map = schema(props, required);
+    map.insert("additionalProperties".to_string(), json!(true));
+    map
+}
+
+fn read_annotations() -> ToolAnnotations {
+    ToolAnnotations::from_raw(None, Some(true), Some(false), Some(true), Some(false))
+}
+
+fn write_annotations() -> ToolAnnotations {
+    ToolAnnotations::from_raw(None, Some(false), Some(false), Some(false), Some(false))
+}
+
+fn manifest_annotations() -> ToolAnnotations {
+    ToolAnnotations::from_raw(None, Some(false), Some(false), Some(true), Some(false))
 }
 
 /// Build one schema object from (name, schema) pairs + required.
@@ -131,26 +155,102 @@ fn schema(props: &[(&str, Value)], required: &[&str]) -> serde_json::Map<String,
 /// The tool catalog: hand-written raw schemas (no
 /// schemars), one entry per tool in `tools::dispatch`.
 fn tool_definitions() -> Vec<Tool> {
-    let specs: Vec<(&str, &str, serde_json::Map<String, Value>)> = vec![
+    // (name, description, input_schema, annotations, output_schema)
+    // Annotations per docs/capabilities.md §3: nine pure reads
+    // T/F/T/F, the three run tools F/F/F/F, and
+    // dataset_manifest_create F/F/T/F (a deterministic hash over
+    // the file list). Output schemas per §5, pinned from the
+    // handlers' actual returns in tools.rs and the domain modules.
+    let run_record = || {
+        out_schema(
+            &[
+                ("format", s()),
+                ("job_id", s()),
+                ("name", s()),
+                ("track", s()),
+                ("started_unix", i()),
+                ("finished_unix", i()),
+                ("status", s()),
+                ("steps", a()),
+                ("gates", a()),
+                ("outputs", a()),
+            ],
+            &["format", "job_id", "track", "status"],
+        )
+    };
+    let specs: Vec<(
+        &str,
+        &str,
+        serde_json::Map<String, Value>,
+        ToolAnnotations,
+        serde_json::Map<String, Value>,
+    )> = vec![
         (
             "netorare_info",
             "Server identity, version, the five alignment areas, and the honest live/gated state of the v0 surface.",
             schema(&[], &[]),
+            read_annotations(),
+            out_schema(
+                &[
+                    ("format", s()),
+                    ("name", s()),
+                    ("version", s()),
+                    ("role", s()),
+                    ("areas", a()),
+                    ("live_tools", a()),
+                    ("gated_tools", a()),
+                    ("gated_state", s()),
+                ],
+                &["format", "name", "version"],
+            ),
         ),
         (
             "fleet_census",
             "The alignment map of record: the five domain areas (abliteration, fine_tuning, lora, skills, tool_calls), each area's estate home, Netorare's role, its v0 state, and the intake and serving laws.",
             schema(&[], &[]),
+            read_annotations(),
+            out_schema(
+                &[
+                    ("format", s()),
+                    ("areas", a()),
+                    ("intake_law", s()),
+                    ("serving_law", s()),
+                ],
+                &["format", "areas"],
+            ),
         ),
         (
             "model_census",
             "Read-only census of model artefacts under `root` (one level of subdirectories): path, kind, size, and GGUF intake state (unscanned | hard-excluded | not-a-gguf). Presence is never clearance: the census loads nothing.",
             schema(&[("root", s())], &["root"]),
+            read_annotations(),
+            out_schema(
+                &[
+                    ("root", s()),
+                    ("entries", a()),
+                    ("truncated", b()),
+                    ("truncation_cap", i()),
+                    ("intake_law", s()),
+                ],
+                &["root", "entries", "truncated"],
+            ),
         ),
         (
             "alignment_plan",
             "The gated plan for one alignment operation: area (abliteration | fine_tuning | lora | skills | tool_calls) and target. Executes nothing; names the steps, gates, and provenance a run must satisfy.",
             schema(&[("area", s()), ("target", s())], &["area", "target"]),
+            read_annotations(),
+            out_schema(
+                &[
+                    ("format", s()),
+                    ("area", s()),
+                    ("target", s()),
+                    ("executes", b()),
+                    ("steps", a()),
+                    ("gates", a()),
+                ],
+                &["format", "area", "target", "executes", "steps", "gates"],
+            ),
         ),
         (
             "dataset_manifest_create",
@@ -159,60 +259,122 @@ fn tool_definitions() -> Vec<Tool> {
                 &[("root", s()), ("provenance", o()), ("out", s())],
                 &["root"],
             ),
+            manifest_annotations(),
+            out_schema(
+                &[
+                    ("format", s()),
+                    ("root", s()),
+                    ("created_unix", i()),
+                    ("provenance", o()),
+                    ("files", a()),
+                    ("file_count", i()),
+                    ("total_bytes", i()),
+                    ("manifest_hash", s()),
+                ],
+                &["format", "root", "files", "file_count", "manifest_hash"],
+            ),
         ),
         (
             "dataset_manifest_verify",
             "Verify a dataset manifest (by `manifest_path` or inline `manifest`) against the live tree: every recorded file present and unchanged, nothing added. The verdict names exactly what drifted.",
             schema(&[("manifest_path", s()), ("manifest", o())], &[]),
+            read_annotations(),
+            out_schema(
+                &[
+                    ("format", s()),
+                    ("ok", b()),
+                    ("manifest_hash", s()),
+                    ("manifest_hash_recomputes", b()),
+                    ("missing", a()),
+                    ("changed", a()),
+                    ("extra", a()),
+                ],
+                &["format", "ok"],
+            ),
         ),
         (
             "abliteration_run",
             "Run an abliteration job (a netorare-job/1 spec, inline as `spec` or by `spec_path`): ingest gate, Apostate R0 direction, before/after measurement on the track probe sets, surgery on a copy (the original is re-hashed to prove it untouched), the two-directional verdict, and registration. Checkpoint directories only; a GGUF base refuses by name. Returns the full run record.",
             schema(&[("spec", o()), ("spec_path", s())], &[]),
+            write_annotations(),
+            run_record(),
         ),
         (
             "finetune_run",
             "Run a fine-tune job (a netorare-job/1 spec, inline as `spec` or by `spec_path`): ingest gate, dataset-manifest verification, device wait, trainer adapter (ai_toolkit | torch_script), declared gates, and registration of every output with its provenance chain. Returns the full run record.",
             schema(&[("spec", o()), ("spec_path", s())], &[]),
+            write_annotations(),
+            run_record(),
         ),
         (
             "lora_train",
             "Run a LoRA training job through the fine-tune track (a netorare-job/1 spec, inline as `spec` or by `spec_path`): the ai-toolkit adapter is the LoRA shape of record. Same gates and registration as finetune_run. Returns the full run record.",
             schema(&[("spec", o()), ("spec_path", s())], &[]),
+            write_annotations(),
+            run_record(),
         ),
         (
             "job_list",
             "List run records under the jobs root (NETORARE_JOBS_DIR), newest first: job id, track, status, and gate verdicts for every submitted job.",
             schema(&[], &[]),
+            read_annotations(),
+            out_schema(
+                &[("format", s()), ("jobs_root", s()), ("jobs", a())],
+                &["format", "jobs"],
+            ),
         ),
         (
             "job_show",
             "Read one job's full run record by `job_id`.",
             schema(&[("job_id", s())], &["job_id"]),
+            read_annotations(),
+            run_record(),
         ),
         (
             "artefact_registry",
             "Read the artefact registry: every registered output with its provenance chain — base hash, dataset manifest hash (or direction artefact for abliteration), recipe, gate verdicts, the leg-1 output scan, and serving eligibility (zero-gate jobs register UNGATED with the reason named).",
             schema(&[], &[]),
+            read_annotations(),
+            out_schema(
+                &[("format", s()), ("jobs_root", s()), ("entries", a())],
+                &["format", "entries"],
+            ),
         ),
         (
             "artefact_verify",
             "Re-verify a registered artefact's provenance chain link by link (Adapter gate stack leg 2): the output's bytes against its registered hash, the base artefact against its pinned base_sha256 (tree hash for checkpoint directories), and — when `manifest_path` is supplied — the dataset manifest freeze against the live tree. Returns per-link states and an overall ok; a link that was not re-checked says so. An unregistered artefact is NR-NOT-FOUND.",
             schema(&[("artefact", s()), ("manifest_path", s())], &["artefact"]),
+            read_annotations(),
+            out_schema(
+                &[
+                    ("format", s()),
+                    ("artefact", s()),
+                    ("job_id", s()),
+                    ("track", s()),
+                    ("registered_unix", i()),
+                    ("links", a()),
+                    ("ok", b()),
+                ],
+                &["format", "artefact", "links", "ok"],
+            ),
         ),
     ];
     specs
         .into_iter()
-        .map(|(name, description, input_schema)| {
-            let mut tool = Tool::default();
-            tool.name = name.into();
-            tool.description = Some(description.into());
-            tool.input_schema = Arc::new(input_schema);
-            if name == "model_census" {
-                tool.meta = Some(app::tool_ui_meta());
-            }
-            tool
-        })
+        .map(
+            |(name, description, input_schema, annotations, output_schema)| {
+                let mut tool = Tool::default();
+                tool.name = name.into();
+                tool.description = Some(description.into());
+                tool.input_schema = Arc::new(input_schema);
+                tool.annotations = Some(annotations);
+                tool.output_schema = Some(Arc::new(output_schema));
+                if name == "model_census" {
+                    tool.meta = Some(app::tool_ui_meta());
+                }
+                tool
+            },
+        )
         .collect()
 }
 
@@ -311,9 +473,11 @@ impl NetorareServer {
 /// The success shape shared by the synchronous path and
 /// the task worker: the payload as pretty JSON text.
 fn success_result(payload: Value) -> CallToolResult {
-    CallToolResult::success(vec![ContentBlock::text(
+    let mut result = CallToolResult::success(vec![ContentBlock::text(
         serde_json::to_string_pretty(&payload).unwrap_or_default(),
-    )])
+    )]);
+    result.structured_content = Some(payload);
+    result
 }
 
 /// The domain-failure shape shared by both paths: an
@@ -413,6 +577,26 @@ impl ServerHandler for NetorareServer {
             tools: tool_definitions(),
             ..Default::default()
         })
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        // No prompts are defined: the era's convention is an
+        // empty list, not method-not-found (capabilities.md §6.4).
+        Ok(ListPromptsResult::default())
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        // The single resource is a fixed URI with no template
+        // variables: an empty list, not method-not-found.
+        Ok(ListResourceTemplatesResult::default())
     }
 
     async fn list_resources(

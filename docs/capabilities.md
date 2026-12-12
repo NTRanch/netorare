@@ -108,20 +108,20 @@
 
 ## 1. Instructions
 
-- **Current state: present, but malformed for the surveyed pattern.**
+- **Current state: LANDED on branch `pax/netorare-mcp-features-20261211` (2026-12-11 feature wave).** The §1 draft below is now the live `INSTRUCTIONS` string in `get_info`; the prior single-line string is history.
   - A live `server/discover` against the installed server returns an `instructions` string of **2,017 chars on a single line** — under the 2,048 total ceiling, but the first line *is* the whole string (2,017 chars), so a client showing only the first 250 chars of a deferred server's first line truncates it mid-description ("…models. Census and —") and never reaches the gate rules, the Tasks/Events guidance, or the refusal semantics the string carries later.
   - In source, the string is the `INSTRUCTIONS` const (`src/server.rs:76`), set in `get_info` (`src/server.rs`, `info.instructions = Some(INSTRUCTIONS.to_string())`).
   - The content itself is accurate against the live surface — gated tracks, adapter gate stack, Tasks and Events extensions, GGUF intake law, primo-local, NSFW-side only — so the fix is re-formatting and tightening, not re-writing: the draft below carries the same rules with the key rule on a ≤250-char first line.
 - **Counts (draft below):** 1,823 chars total; first line 191 chars.
 - **Cite:** [MCP schema — `instructions` on the discover/initialize result](https://modelcontextprotocol.io/specification/2026-07-28/schema)
-- **What you enter (DRAFT ONLY — not landed):**
+- **What you enter (LANDED on the feature branch — the string below is verbatim in source):**
 
 ```json
 "instructions": "Align NSFW-fleet models only through netorare's gated tracks: census and plan first (model_census, alignment_plan), and never load, serve, or hand-modify a model artefact outside a gated run.\nNetorare is the NTRanch NSFW fleet's model-alignment server: abliteration, fine-tuning, LoRA training, skills, and tool-call alignment over the fleet's local models, primo-local only. Rose serves models; netorare aligns them. NSFW-side only: nothing here crosses to the SFW side.\nRead before you run: netorare_info for the live surface, fleet_census for the alignment map and its intake and serving laws, job_list / job_show for run records, artefact_registry / artefact_verify for provenance chains.\nA fine-tune or LoRA run needs a dataset manifest that verifies: dataset_manifest_create to freeze one, dataset_manifest_verify before submitting. Runs take a netorare-job/1 spec, inline as spec or by spec_path (finetune_run, lora_train, abliteration_run).\nEvery run passes the estate sequence: ingest gate, dataset-manifest verification, GPU device wait that never preempts, trainer adapter, declared gates, then registration — every output artefact-scanned before registration (gguf-radar / model-gate, fail-closed). A job declaring no gates registers its outputs UNGATED, never serving-eligible.\nThe GGUF intake gate binds every artefact: gguf-radar scan before first load; the 2026-11 poisoned repos are hard-excluded by name. Presence in a census is never clearance.\nIf the task is serving a model, SFW-side work, or anything outside the five alignment areas, do not call netorare at all.\nRead every refusal by its code and stop: a gate FAIL or SUSPICIOUS blocks registration, an unregistered artefact is NR-NOT-FOUND, and a GGUF base refuses abliteration by name — a refusal is the gate working, not an error to route around."
 ```
 
 - **Drafting notes:**
-  - The draft drops the live string's Tasks/Events mechanics (task handles, `events/list` / `events/poll` event names) to fit the ceilings; those mechanics are extension-negotiation detail a client discovers from the declared capabilities (§2), and the run tools behave identically without them. If the Owner prefers them kept, the read-before-you-run line is the cut candidate.
+  - The draft drops the prior string's Tasks/Events mechanics (task handles, `events/list` / `events/poll` event names) to fit the ceilings; those mechanics are extension-negotiation detail a client discovers from the declared capabilities (§2), and the run tools behave identically without them. If the Owner prefers them kept, the read-before-you-run line is the cut candidate.
   - Everything else in the live string is preserved in substance: the five areas, the estate sequence, the UNGATED rule, the GGUF intake law, primo-local, and the NSFW-side boundary.
 
 ## 2. Capability declarations
@@ -208,9 +208,9 @@
 - **Current:** undeclared
 - **Recommended:** stay undeclared
 - **Why:**
-  - The server defines no prompts; live `prompts/list` returns `-32601` (method not found) rather than an empty list.
+  - The server defines no prompts; since the 2026-12-11 feature wave, `prompts/list` and `resources/templates/list` answer empty lists (the guard forwards both to the handler, which returns the SDK's empty defaults) instead of `-32601`.
   - Its guidance to callers belongs in `instructions` (§1), not in prompt templates it does not have.
-  - The `-32601` answer itself is a minor wart — see §6 gap 4.
+  - The former `-32601` answer was §6 gap 4 — closed by the feature wave.
 - **Cite:** [MCP — Prompts](https://modelcontextprotocol.io/specification/2026-07-28/server/prompts)
 - **What you enter** (netorare enters nothing):
 
@@ -249,7 +249,7 @@
 
 ## 3. Per-tool annotations
 
-- **Source:** live `tools/list` against the installed server — **13 tools**, and **none carries an `annotations` object at all**.
+- **Source:** live `tools/list` — **13 tools**. As probed 2026-12-11 before the feature wave, none carried an `annotations` object; **as landed on `pax/netorare-mcp-features-20261211`, all 13 carry the recommended profiles below** (verified by live probe of the branch build: annotations 13/13).
 - **In source:** `tool_definitions()` (`src/server.rs`) builds each `Tool` from name, description, and input schema only; no annotation profile exists anywhere in the tree (`rg annotations src/` → no hits).
 - **Defaults:** because everything is unset, the spec defaults apply to all 13 tools: readOnly **F**, destructive **T**, idempotent **F**, openWorld **T** — the exact inverse of reality for the nine pure reads, and no distinction at all between `job_list` and `finetune_run`.
 - **Cite:** [MCP — Tools (annotations)](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
@@ -351,11 +351,11 @@
 ## 5. Structured-output candidates
 
 - **The state today:**
-  - No tool declares an `outputSchema`, and no tool returns `structuredContent`.
+  - Before the feature wave, no tool declared an `outputSchema` and none returned `structuredContent`. **As landed on the feature branch, all 13 declare `outputSchema` and every success result returns `structuredContent` alongside the pretty text** (verified live: `netorare_info` and `model_census` carry `structuredContent`; error results stay text by design).
   - Verified live: a `netorare_info` call returns `content` (pretty-printed JSON text) and `isError` only — no `structuredContent` key.
   - In source: the `call_tool` wrapper (`src/server.rs`) serializes the handler's payload `Value` as pretty JSON text via `success_result`; the structured value exists in hand and is flattened to text at the last step.
   - Failures return `isError` results carrying compact JSON `{"error": {"code", "message"}}` — already machine-shaped, by design.
-- **Recommendation:** return `structuredContent` alongside the text and declare `outputSchema` — the payload is already a structured `Value` at the wrapper; this is emission-plus-declaration work, not new payload design.
+- **Recommendation (LANDED):** return `structuredContent` alongside the text and declare `outputSchema` — the payload was already a structured `Value` at the wrapper; this was emission-plus-declaration work, not new payload design. Schemas are pinned from the handlers' actual returns, with `additionalProperties: true` because run records and registry entries grow fields with the engine.
 - **Cite:** [MCP — Tools (`outputSchema` / `structuredContent`)](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
 
 - **Candidate 1 — model_census** (the census every caller runs before a run; field set per the tool definition, to be pinned from the handler's return value at implementation time)
@@ -395,20 +395,37 @@
 
 ## 6. Gaps summary — the backlog this doc creates, ordered by value
 
-- **1. No annotations on any of the 13 tools.**
+- **1. No annotations on any of the 13 tools. — CLOSED 2026-12-11 on `pax/netorare-mcp-features-20261211`** (all 13 carry the §3 profiles; live probe 13/13).
   - The spec defaults (readOnly F, destructive T, idempotent F, openWorld T) present all nine pure reads — census, plan, verify, record reads — as destructive open-world writes, and make `finetune_run`, a real GPU job, indistinguishable from `job_list`.
   - A client that auto-approves read-only tools, or warns on destructive ones, gets exactly the wrong signal on every tool this server offers.
   - Fix: set the §3 profiles in `tool_definitions` (`src/server.rs`) — two blanket profiles plus the manifest-create variant. Declaration only, no behaviour change.
-- **2. `instructions` is one 2,017-char line.**
+- **2. `instructions` is one 2,017-char line. — CLOSED 2026-12-11 on the feature branch** (live probe: 1,823 chars, first line 191).
   - The content is right and the total fits the 2,048 ceiling, but the first-line-250 display rule truncates it mid-description, before any gate rule or refusal semantics.
   - Fix: replace the `INSTRUCTIONS` const with the §1 draft (1,823 chars, first line 191) — same rules, surveyed shape. One string, no surface change.
-- **3. `outputSchema` declared on 0 of 13 tools and `structuredContent` returned by none, while every payload is already a structured `Value` at the wrapper.**
+- **3. `outputSchema` declared on 0 of 13 tools and `structuredContent` returned by none. — CLOSED 2026-12-11 on the feature branch** (live probe: outputSchema 13/13, structuredContent on success results).
   - Clients must parse pretty-printed text to consume census results, run records, and provenance chains that other gates depend on.
   - Fix: emit `structuredContent` in `success_result` and declare schemas, census and run-record tools first (§5).
-- **4. `prompts/list` and `resources/templates/list` answer `-32601` instead of empty lists.**
+- **4. `prompts/list` and `resources/templates/list` answer `-32601` instead of empty lists. — CLOSED 2026-12-11 on the feature branch** (live probe: both answer empty lists).
   - The capabilities are honestly undeclared, so a strict client should not call them — but one that probes anyway meets an error where the era's convention is an empty result, and cannot distinguish "no prompts" from "broken server".
   - Fix: serve empty lists for both methods. Small, and it makes §4's no-surface verdict probeable as a list rather than an error.
 - **Everything else probed needs no work:**
   - The capability declarations, including all three extensions (each verified backed in code and live)
   - The absence of completions, prompts, and logging
   - The single board resource and its `_meta.ui` link
+
+## 7. Feature-wave addendum (2026-12-11)
+
+- **Branch:** `pax/netorare-mcp-features-20261211` off main `8bd0e3c`, carrying this doc.
+- **Tasks/Events assessment:** this doc names no concrete missing
+  Tasks-extension piece — §2 verifies Tasks (`enable_tasks`,
+  task-augmented run tools, `tasks/get` / `tasks/cancel`) and
+  Events (poll delivery over the durable log) as already backed
+  in code and live. The §1 draft deliberately drops Tasks/Events
+  mechanics from `instructions` as negotiation detail. Per the
+  wave's discipline, no speculative Tasks work was built; the
+  assessment is recorded here instead.
+- **Battery:** baseline (main lineage) 113 passed / 0 failed;
+  branch 116 passed / 0 failed; clippy and fmt clean on both.
+- **/opt:** not refreshed — the branch is merge-ready only, no
+  main landing was executed, so the installed server and its
+  bespoke verify still describe main, by design.
