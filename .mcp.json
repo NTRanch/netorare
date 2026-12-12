@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "netorare": {
+      "command": "/opt/netorare/bin/netorare",
+      "args": []
+    }
+  }
+}
