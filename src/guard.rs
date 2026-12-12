@@ -180,9 +180,11 @@ fn classify(line: &[u8]) -> Action {
                 .map_or(Value::Null, |v| Value::String(v.to_string()));
             Action::Respond(unsupported_version_frame(id, requested))
         }
-        "server/discover" | "tools/list" | "resources/list" => {
-            Action::Forward(normalize_params(value))
-        }
+        "server/discover"
+        | "tools/list"
+        | "resources/list"
+        | "prompts/list"
+        | "resources/templates/list" => Action::Forward(normalize_params(value)),
         "ping" => {
             if ping_is_modern(&value) {
                 Action::Respond(json!({"jsonrpc": "2.0", "id": id, "result": {}}))
@@ -489,12 +491,28 @@ mod tests {
 
     #[test]
     fn unknown_methods_are_method_not_found() {
-        match classify_str("{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"prompts/list\"}") {
+        match classify_str("{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"no/such-method\"}") {
             Action::Respond(f) => {
                 assert_eq!(f["error"]["code"], METHOD_NOT_FOUND);
                 assert_eq!(f["error"]["message"], "method not found");
             }
             other => panic!("expected respond, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_list_methods_forward_to_the_sdk() {
+        // prompts/list and resources/templates/list are not
+        // unknown methods: they forward so the handler answers
+        // empty lists instead of the guard's -32601.
+        for frame in [
+            "{\"id\":1,\"method\":\"prompts/list\",\"params\":{}}",
+            "{\"id\":2,\"method\":\"resources/templates/list\",\"params\":{}}",
+        ] {
+            match classify_str(frame) {
+                Action::Forward(_) => {}
+                other => panic!("expected forward for {frame}, got {other:?}"),
+            }
         }
     }
 
