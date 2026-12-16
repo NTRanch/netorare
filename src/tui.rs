@@ -32,8 +32,12 @@ use crossterm::{execute, queue};
 /// A one-line census summary for the TUI header, or the
 /// reason there is none.
 fn census_summary() -> String {
-    let Ok(root) = std::env::var("NETORARE_MODEL_DIR") else {
-        return "model census: NETORARE_MODEL_DIR not set".to_string();
+    let root = match std::env::var("NETORARE_MODEL_DIR") {
+        Ok(root) => root,
+        Err(_) => match crate::config::get().model_dir {
+            Some(dir) => dir.display().to_string(),
+            None => return "model census: NETORARE_MODEL_DIR not set".to_string(),
+        },
     };
     match crate::census::census_dir(&PathBuf::from(&root)) {
         Ok(report) => {

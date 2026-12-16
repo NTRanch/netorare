@@ -9,7 +9,7 @@
 //! `-32022` unsupported-version error, naming 2026-07-28
 //! as the one supported version.
 //!
-//! Usage: `netorare` (serve stdio) · `netorare --tui`
+//! Usage: `netorare [--config <path>]` (serve stdio) · `netorare --tui`
 //! (the terminal front desk) · `netorare --run-job
 //! <spec.json>` (run one track job by hand — the same
 //! engine the MCP run tools drive) · `netorare
@@ -91,7 +91,31 @@ async fn run() -> std::io::Result<()> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // The XDG config file (see netorare::config): `--config
+    // <path>` names it explicitly; a present-but-malformed
+    // file is a startup error on every verb, never a silent
+    // half-read.
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--config" {
+            let Some(path) = args.get(index + 1) else {
+                eprintln!("netorare: --config requires a value");
+                return ExitCode::from(2);
+            };
+            netorare::config::set_config_path(std::path::PathBuf::from(path));
+            args.drain(index..=index + 1);
+        } else if let Some(value) = args[index].strip_prefix("--config=") {
+            netorare::config::set_config_path(std::path::PathBuf::from(value.to_string()));
+            args.remove(index);
+        } else {
+            index += 1;
+        }
+    }
+    if let Err(error) = netorare::config::load() {
+        eprintln!("netorare: {error}");
+        return ExitCode::FAILURE;
+    }
     match args.first().map(String::as_str) {
         Some("--version") => {
             println!("netorare {}", env!("CARGO_PKG_VERSION"));

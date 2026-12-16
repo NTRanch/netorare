@@ -47,32 +47,45 @@ pub const MODEL_GATE_GAP: &str = "non-GGUF validation is sha256 + format structu
     the estate model-gate (malware scan for non-GGUF artefacts) is a pending lane \
     (model-gate-20261203) — this verdict is identity + structure, not a malware clearance";
 
-/// gguf-radar scan deadline: a large GGUF's full scan is
-/// minutes, not seconds.
-const RADAR_DEADLINE: Duration = Duration::from_secs(900);
-
-/// Model-gate scan deadline: the gate's runs over a
-/// produced artefact sit in the same deadline class as
-/// the job gates in `jobs.rs` (1800 s).
-const MODEL_GATE_DEADLINE: Duration = Duration::from_secs(1800);
-
 /// The gguf-radar binary: `NETORARE_GGUF_RADAR` when set,
-/// else the installed estate install of record at /opt.
-/// (The previous default named a lane-seat venv that no
-/// longer exists; every GGUF ingest failed closed on it.
-/// Cured 2026-12-08, the same repoint the Parquet lane
-/// made on the model-gate seat shim.)
+/// else `gguf_radar` in the XDG config file (see
+/// [`crate::config`]), else the installed estate install
+/// of record at /opt.
 pub fn radar_program() -> String {
-    std::env::var("NETORARE_GGUF_RADAR")
-        .unwrap_or_else(|_| "/opt/gguf-radar/bin/gguf-radar".to_string())
+    if let Ok(program) = std::env::var("NETORARE_GGUF_RADAR") {
+        return program;
+    }
+    crate::config::get()
+        .gguf_radar
+        .unwrap_or_else(|| crate::config::DEFAULT_GGUF_RADAR.to_string())
+}
+
+/// The gguf-radar scan deadline: a large GGUF's full scan
+/// is minutes, not seconds. `radar_deadline_secs` in the
+/// XDG config file overrides the compiled-in default.
+pub fn radar_deadline() -> Duration {
+    Duration::from_secs(crate::config::get().radar_deadline_secs)
 }
 
 /// The estate model-gate programme: `NETORARE_MODEL_GATE`
-/// when set, else the installed gate of record at /opt.
-/// The gate is a Python programme; it runs via `python3`.
+/// when set, else `model_gate` in the XDG config file,
+/// else the installed gate of record at /opt. The gate is
+/// a Python programme; it runs via `python3`.
 pub fn model_gate_program() -> String {
-    std::env::var("NETORARE_MODEL_GATE")
-        .unwrap_or_else(|_| "/opt/model-gate/bin/model_gate.py".to_string())
+    if let Ok(program) = std::env::var("NETORARE_MODEL_GATE") {
+        return program;
+    }
+    crate::config::get()
+        .model_gate
+        .unwrap_or_else(|| crate::config::DEFAULT_MODEL_GATE.to_string())
+}
+
+/// Model-gate scan deadline: the gate's runs over a
+/// produced artefact sit in the same deadline class as the
+/// job gates in `jobs.rs`. `model_gate_deadline_secs` in
+/// the XDG config file overrides the compiled-in default.
+pub fn model_gate_deadline() -> Duration {
+    Duration::from_secs(crate::config::get().model_gate_deadline_secs)
 }
 
 /// Whether the path names a hard-excluded repo: the
@@ -241,7 +254,7 @@ pub fn ingest(path: &Path) -> Value {
             &["scan".to_string(), path.display().to_string()],
             None,
             &[],
-            RADAR_DEADLINE,
+            radar_deadline(),
         ) {
             Ok(outcome) if outcome.code == Some(0) => verdict(
                 "cleared",
@@ -361,7 +374,7 @@ pub(crate) fn scan_output_with(path: &Path, gate_program: &str) -> Value {
                 hash,
                 path.display().to_string(),
             ];
-            match exec::run_bounded("python3", &args, None, &[], MODEL_GATE_DEADLINE) {
+            match exec::run_bounded("python3", &args, None, &[], model_gate_deadline()) {
                 Ok(outcome) if outcome.timed_out => verdict(
                     "blocked",
                     "model-gate",

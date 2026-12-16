@@ -103,13 +103,17 @@ pub fn board_resource() -> Resource {
 }
 
 /// The root the board's model census reads: `NETORARE_MODELS_DIR`
-/// when set, else the jobs root (the artefact tree Netorare
-/// itself owns).
+/// when set, else `models_dir` in the XDG config file (see
+/// [`crate::config`]), else the jobs root (the artefact tree
+/// Netorare itself owns).
 fn models_root() -> String {
     if let Ok(dir) = std::env::var("NETORARE_MODELS_DIR")
         && !dir.is_empty()
     {
         return dir;
+    }
+    if let Some(dir) = crate::config::get().models_dir {
+        return dir.display().to_string();
     }
     crate::jobs::jobs_root().display().to_string()
 }

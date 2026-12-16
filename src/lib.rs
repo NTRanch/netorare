@@ -19,6 +19,7 @@
 pub mod abliteration;
 pub mod app;
 pub mod census;
+pub mod config;
 pub mod dataset;
 pub mod device;
 pub mod events;

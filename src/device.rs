@@ -64,9 +64,12 @@ pub fn parse_smi_csv(text: &str) -> Result<Vec<Gpu>, String> {
 }
 
 /// The production probe: nvidia-smi via bounded exec.
-/// `NETORARE_NVIDIA_SMI` overrides the programme path.
+/// `NETORARE_NVIDIA_SMI` overrides the programme path, then
+/// `nvidia_smi` in the XDG config file (see [`crate::config`]).
 pub fn probe_gpus() -> Result<Vec<Gpu>, String> {
-    let program = std::env::var("NETORARE_NVIDIA_SMI").unwrap_or_else(|_| "nvidia-smi".to_string());
+    let program = std::env::var("NETORARE_NVIDIA_SMI").ok().or_else(|| {
+        crate::config::get().nvidia_smi
+    }).unwrap_or_else(|| crate::config::DEFAULT_NVIDIA_SMI.to_string());
     let outcome = exec::run_bounded(
         &program,
         &[

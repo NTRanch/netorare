@@ -29,14 +29,15 @@ use crate::device::{self, DeviceRequest};
 use crate::exec;
 use crate::ingest;
 
-/// Default adapter/gate deadlines.
-const DEFAULT_RUN_DEADLINE_SECS: u64 = 3600;
-const MAX_RUN_DEADLINE_SECS: u64 = 86_400;
-
-/// The jobs root for this process.
+/// The jobs root for this process: `$NETORARE_JOBS_DIR`,
+/// else `jobs_dir` in the XDG config file (see
+/// [`crate::config`]), else `$HOME/.local/share/netorare`.
 pub fn jobs_root() -> PathBuf {
     if let Ok(dir) = std::env::var("NETORARE_JOBS_DIR") {
         return PathBuf::from(dir);
+    }
+    if let Some(dir) = crate::config::get().jobs_dir {
+        return dir;
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     PathBuf::from(home).join(".local/share/netorare")
@@ -718,11 +719,12 @@ fn run_adapter(
     let kind = adapter["kind"].as_str().unwrap_or("");
     let params = &adapter["params"];
     let output_dir = spec["output_dir"].as_str().unwrap_or("");
+    let run_config = crate::config::get();
     let deadline = Duration::from_secs(
         spec["run_deadline_secs"]
             .as_u64()
-            .unwrap_or(DEFAULT_RUN_DEADLINE_SECS)
-            .min(MAX_RUN_DEADLINE_SECS),
+            .unwrap_or(run_config.default_run_deadline_secs)
+            .min(run_config.max_run_deadline_secs),
     );
     let mut env: Vec<(String, String)> =
         vec![("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string())];
