@@ -33,14 +33,20 @@
 //!
 //! The MCP Events surface (SEP-3415, poll mode) rides
 //! alongside: the capabilities advertise
-//! `io.modelcontextprotocol/events`, and a client that
-//! declares it may read the task lifecycle — created,
+//! `io.modelcontextprotocol/events`, and any client may
+//! read the task lifecycle — created,
 //! completed, failed, cancelled, and the auxiliary
 //! cancel-requested — through `events/list` and
 //! `events/poll` over a durable, cursor-resumable log
 //! (see `events.rs`). Push modes are refused
-//! method-not-found, and so is any `events/*` call from
-//! a client that did not declare the extension.
+//! method-not-found. A client's own declaration of the
+//! extension is optional under SEP-3415 (a client MAY
+//! declare it), so it is never a gate here: an
+//! advertising server serves `events/*` to any client
+//! that asks — the fleet's other events servers
+//! (gunsmith, bespoke) serve the same way, and the
+//! V5 conformance probe's undeclared calls are the
+//! defect this shape cures (2026-12-16).
 //!
 //! Failure taxonomy (fleet-wide): params failures
 //! return as protocol errors (`-32602`); domain
@@ -678,28 +684,22 @@ impl ServerHandler for NetorareServer {
     /// Poll mode only — `events/subscribe` and
     /// `events/stream` fall to the same method-not-found
     /// as any unknown method, which is the spec's fallback
-    /// for modes a server does not offer. Negotiation is
-    /// enforced here: the guard forwards `events/*`
-    /// frames verbatim (the tasks arm's pattern), so a
-    /// client that did not declare the extension is
-    /// refused method-not-found by this check, exactly as
-    /// an unnegotiated `tools/call` never reaches the
-    /// task path.
+    /// for modes a server does not offer. There is no
+    /// negotiation gate here: SEP-3415's fallback reserves
+    /// `-32601` for a server that does not offer the
+    /// extension, and a client's declaration of it is a
+    /// MAY, not a precondition — the guard forwards
+    /// `events/*` frames verbatim (the tasks arm's
+    /// pattern) and this handler serves any client, as
+    /// gunsmith and bespoke do.
     async fn on_custom_request(
         &self,
         request: CustomRequest,
-        context: RequestContext<RoleServer>,
+        _context: RequestContext<RoleServer>,
     ) -> Result<CustomResult, ErrorData> {
         let method = request.method.clone();
         match method.as_str() {
             "events/list" | "events/poll" => {
-                let declared = context
-                    .meta
-                    .client_capabilities()
-                    .is_some_and(|caps| events::client_declares(&caps));
-                if !declared {
-                    return Err(ErrorData::new(ErrorCode::METHOD_NOT_FOUND, method, None));
-                }
                 let params = request.params.unwrap_or(Value::Null);
                 let outcome = if method == "events/list" {
                     events::list(&self.events, &params)

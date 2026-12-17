@@ -19,9 +19,14 @@
 //!   (the run's outcome stands), and a post-allocation
 //!   refusal emits `failed` with `reason: "refusal"`;
 //! - refusal shapes: a foreign cursor is refused
-//!   `NR-NO-SUCH-EVENT`, the push modes are refused
-//!   `-32601`, and a client that did not declare the
-//!   extension is refused `-32601` for `events/poll`.
+//!   `NR-NO-SUCH-EVENT` and the push modes are refused
+//!   `-32601`;
+//! - a client that did not declare the extension is
+//!   still served `events/list` / `events/poll`
+//!   (SEP-3415: client declaration is a MAY, and the
+//!   `-32601` fallback is only for servers that do not
+//!   offer the extension — the declaration gate was
+//!   the defect cured 2026-12-16).
 //!
 //! The deadline-failure event and the retention bound
 //! are proven at the store level (the task store's and
@@ -473,7 +478,7 @@ fn post_allocation_refusal_emits_failed_with_reason_refusal() {
 }
 
 #[test]
-fn foreign_cursor_push_modes_and_undeclared_clients_refuse() {
+fn foreign_cursor_and_push_modes_refuse_undeclared_clients_serve() {
     let (root, _spec) = build_fixture("refusals", false);
     let mut session = spawn_server(&root);
     session.discover(full_caps());
@@ -507,15 +512,27 @@ fn foreign_cursor_push_modes_and_undeclared_clients_refuse() {
         assert_eq!(frame["error"]["code"], -32601, "{method}: {frame}");
     }
 
-    // A client that withheld the extension: method-not-found
-    // for the poll surface too.
-    let frame = session.events(
-        "events/poll",
-        json!({"name": "tasks.task.created", "cursor": null}),
-        &tasks_only_caps(),
-    );
-    assert_eq!(frame["error"]["code"], -32601, "{frame}");
-    let frame = session.events("events/list", json!({}), &tasks_only_caps());
-    assert_eq!(frame["error"]["code"], -32601, "{frame}");
+    // A client that withheld the extension is still
+    // served: SEP-3415 makes client declaration a MAY,
+    // and `-32601` is the fallback only for a server
+    // that does not offer the extension. (Before the
+    // 2026-12-16 cure this server gated on declaration
+    // and answered these frames `-32601` despite
+    // advertising events — the defect of record.)
+    for caps in [tasks_only_caps(), json!({})] {
+        let frame = session.events(
+            "events/poll",
+            json!({"name": "tasks.task.created", "cursor": null}),
+            &caps,
+        );
+        assert!(frame.get("result").is_some(), "undeclared poll: {frame}");
+        let frame = session.events("events/list", json!({}), &caps);
+        assert!(frame.get("result").is_some(), "undeclared list: {frame}");
+        assert_eq!(
+            frame["result"]["events"].as_array().unwrap().len(),
+            5,
+            "undeclared list: {frame}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

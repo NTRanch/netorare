@@ -201,8 +201,9 @@ fn classify(line: &[u8]) -> Action {
         "tasks/get" | "tasks/update" | "tasks/cancel" => Action::Forward(value),
         // SEP-3415 poll mode rides verbatim the same way:
         // the Events surface lives in the handler, which
-        // owns negotiation (a client that did not declare
-        // the extension is refused there). The push modes
+        // serves any client (a client's declaration of
+        // the extension is optional under SEP-3415, never
+        // a gate). The push modes
         // (`events/subscribe` / `events/stream`) get no
         // arm: they fall to the default below and are
         // refused -32601 here, at the door.

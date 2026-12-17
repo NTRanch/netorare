@@ -179,7 +179,7 @@
 - **Recommended:** keep, unchanged
 - **Why:**
   - Tasks is backed in code: `get_info` builds capabilities with `enable_tasks()` (`src/server.rs`), and `call_tool` routes the three run tools to the task path when the client negotiated the extension (`src/tasks.rs`); `tasks/get` / `tasks/cancel` are served from the task store.
-  - Events is backed: `get_info` inserts the Events key with `delivery: ["poll"]`, and `on_custom_request` serves `events/list` / `events/poll` over the durable log (`src/events.rs`), refusing clients that did not declare the extension and refusing push modes as method-not-found.
+  - Events is backed: `get_info` inserts the Events key with `delivery: ["poll"]`, and `on_custom_request` serves `events/list` / `events/poll` over the durable log (`src/events.rs`), serving any client (a client's declaration of the extension is optional under SEP-3415 — the 2026-12-16 cure removed the declaration gate that answered undeclared clients `-32601` despite the advertisement) and refusing push modes as method-not-found.
   - UI is backed: `src/app.rs` serves the census + job board as the `ui://netorare/model-census-board` resource, and `model_census`'s tool definition carries the `_meta.ui.resourceUri` link — both verified live.
 - **Cite:** [MCP — Extensions overview](https://modelcontextprotocol.io/extensions/overview)
 - **What you enter:**

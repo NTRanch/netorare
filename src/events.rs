@@ -84,7 +84,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rmcp::model::ClientCapabilities;
 use serde_json::{Value, json};
 
 use crate::tasks::iso8601_utc;
@@ -134,16 +133,17 @@ const NOT_FOUND: i32 = -32023;
 pub const NR_EVENTS: &str = "NR-EVENTS";
 pub const NR_NO_SUCH_EVENT: &str = "NR-NO-SUCH-EVENT";
 
-/// Whether a client capabilities object declares the
-/// Events extension. The guard forwards `events/*`
-/// frames verbatim (the tasks arm's pattern); this check
-/// is where negotiation is enforced — a client that did
-/// not declare the extension sees method-not-found.
-pub fn client_declares(caps: &ClientCapabilities) -> bool {
-    caps.extensions
-        .as_ref()
-        .is_some_and(|extensions| extensions.contains_key(EXTENSION_ID))
-}
+// Negotiation note (SEP-3415): a client MAY declare
+// this extension in its per-request capabilities, but
+// declaration is not a precondition for service — the
+// `-32601` fallback is reserved for servers that do not
+// offer the extension at all. This server advertises
+// it, so `events/list` / `events/poll` serve any
+// client (the gunsmith/bespoke fleet shape). An earlier
+// shape gated service on declaration and answered
+// undeclared clients `-32601` despite the
+// advertisement; that was the defect of record cured
+// 2026-12-16.
 
 /// A protocol-level failure of an `events/*` request: a
 /// JSON-RPC error code, a message, and the typed `data`
